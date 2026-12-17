@@ -1,0 +1,44 @@
+{
+  "name": "errpilot",
+  "version": "0.1.0",
+  "description": "An AI-powered CLI debugging agent that captures terminal errors, inspects project context, and proposes safe fixes.",
+  "type": "module",
+  "bin": {
+    "ep": "./dist/cli.js",
+    "errpilot": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx watch src/cli.ts",
+    "build": "tsup src/cli.ts --format esm --clean --sourcemap",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "cli",
+    "ai",
+    "debugging",
+    "terminal",
+    "error"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^6.0.1",
+    "commander": "^15.1.0",
+    "openai": "^7.77.0",
+    "ora": "^10.0.0",
+    "prompts": "^2.4.2",
+    "strip-ansi": "^7.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/prompts": "^2.4.9",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

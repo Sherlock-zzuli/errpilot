@@ -5,9 +5,15 @@ import prompts from 'prompts';
 import { loadConfig, saveConfig, CONFIG_PATH, DEFAULTS } from './config.js';
 import { collectEnvContext } from './context/collector.js';
 import { truncateLog } from './context/truncator.js';
-import { runFixAgent, type AgentCallbacks } from './agent/loop.js';
+import { runFixAgentDetailed, type AgentCallbacks, type FixAgentResult } from './agent/loop.js';
 import { runCommand } from './runner.js';
-import { createSpinner, renderProposal, type Proposal } from './ui/renderer.js';
+import {
+  createSpinner,
+  renderAnalysis,
+  renderProposal,
+  renderToolTrace,
+  type Proposal,
+} from './ui/renderer.js';
 import type { CommandResult } from './types.js';
 
 const VERSION = '0.1.0';
@@ -33,15 +39,16 @@ const TOOL_LABELS: Record<string, string> = {
 function toolStatus(name: string, args: Record<string, unknown>): string {
   const label = TOOL_LABELS[name] ?? `调用工具 ${name}`;
   const target = [args.path, args.command].find((value) => typeof value === 'string') as string | undefined;
+  const start = args.start_line ?? args.startLine;
+  const end = args.end_line ?? args.endLine;
   const lines =
-    typeof args.startLine === 'number' && typeof args.endLine === 'number'
-      ? ` (${args.startLine}-${args.endLine} 行)`
-      : '';
+    typeof start === 'number' && typeof end === 'number' ? ` (${start}-${end} 行)` : '';
   return `正在${label}${target ? ` ${target}` : ''}${lines}...`;
 }
 
 /**
- * Join argv tokens into a single command string for `spawn(..., { shell: true })`.
+ * Join argv tokens into a single command string for the execution shell
+ * (`getExecutionShell()`: cmd.exe on Windows, `$SHELL` on Unix).
  *
  * The token array comes from the invoking shell, so quotes are already stripped:
  * `ep node -e "console.log('a b')"` yields one token `console.log('a b')` and it
@@ -165,30 +172,38 @@ async function diagnose(commandResult: CommandResult): Promise<void> {
   const callbacks: AgentCallbacks = {
     onToolCall: (name, args) => {
       spinner.text = toolStatus(name, args);
+      renderToolTrace(name, args, spinner);
     },
     onThought: (text) => {
       spinner.text = text.replace(/\s+/g, ' ').trim().slice(0, 120);
     },
   };
 
-  let proposal: Proposal | null;
+  let outcome: FixAgentResult;
   try {
-    proposal = await runFixAgent({ config, commandResult, truncatedLog, envContext, callbacks });
-    if (proposal) {
+    outcome = await runFixAgentDetailed({ config, commandResult, truncatedLog, envContext, callbacks });
+    if (outcome.proposal) {
       spinner.succeed('已生成修复方案');
     } else {
       spinner.stop();
-      console.error(chalk.yellow('未能生成可执行的修复方案。请补充报错信息后重试。'));
-      return;
     }
   } catch (error) {
     spinner.fail(`分析失败：${error instanceof Error ? error.message : String(error)}`);
     return;
-  } finally {
-    if (spinner.isSpinning) spinner.stop();
+  }
+
+  if (!outcome.proposal) {
+    const analysis = outcome.analysis?.trim();
+    if (analysis) {
+      renderAnalysis(analysis);
+    } else {
+      console.error(chalk.yellow('未能生成可执行的修复方案。请补充报错信息后重试。'));
+    }
+    return;
   }
 
   // The proposal comes from model output: anything but a known level is treated as the safest one.
+  let proposal: Proposal = outcome.proposal;
   if (proposal.riskLevel !== 'low' && proposal.riskLevel !== 'medium') {
     proposal = { ...proposal, riskLevel: 'high' };
   }

@@ -22,13 +22,24 @@ export interface RunFixAgentParams {
   callbacks?: AgentCallbacks;
 }
 
+/** Full outcome of an agent run, including plain-text diagnosis when no command was proposed. */
+export interface FixAgentResult {
+  /** Final fix proposal, or `null` when the model did not call `propose_command`. */
+  proposal: (ProposedCommand & { warning?: string }) | null;
+  /**
+   * Last non-empty assistant text. When `proposal` is `null` this holds the
+   * model's root-cause analysis (if any) so callers can still show it.
+   */
+  analysis: string | null;
+}
+
 type RiskLevel = ProposedCommand['riskLevel'];
 type Proposal = ProposedCommand & { warning?: string };
 
 const RISK_ORDER: Record<RiskLevel, number> = { low: 0, medium: 1, high: 2 };
 
-const NUDGE_MESSAGE =
-  '请不要直接结束排查：继续使用 read_file / list_dir 工具查证相关文件，定位根因后调用 propose_command 提交最终修复方案。';
+const EMPTY_REPLY_NUDGE =
+  '请继续排查：使用 read_file / list_dir 查证相关文件，或直接给出诊断分析，或调用 propose_command 提交修复方案。';
 
 function isRiskLevel(value: unknown): value is RiskLevel {
   return value === 'low' || value === 'medium' || value === 'high';
@@ -97,17 +108,17 @@ function buildProposal(args: Record<string, unknown>): ProposalResult {
 }
 
 /**
- * Run the ReAct agent loop: the model alternates between thinking, calling
- * read-only tools to investigate the project, and finally calling
- * `propose_command` to submit a fix proposal.
+ * Run the ReAct agent loop and return both the proposal (if any) and the
+ * model's last analysis text.
  *
- * Returns the proposal (with sandbox-hardened risk level and optional warning),
- * or `null` when the model fails to produce one within `config.maxSteps`.
- * Errors raised by the LLM API itself are propagated to the caller.
+ * The model alternates between thinking, calling read-only tools to
+ * investigate the project, and finally either calling `propose_command` to
+ * submit a fix or answering in plain text. A plain-text answer (no tool
+ * calls) is treated as the final diagnosis and returned as `analysis`; if the
+ * loop exhausts `config.maxSteps`, the last non-empty assistant text is kept
+ * as `analysis` as well. LLM API errors are propagated to the caller.
  */
-export async function runFixAgent(
-  params: RunFixAgentParams,
-): Promise<(ProposedCommand & { warning?: string }) | null> {
+export async function runFixAgentDetailed(params: RunFixAgentParams): Promise<FixAgentResult> {
   const { config, commandResult, truncatedLog, envContext, callbacks } = params;
 
   const client = createLLMClient(config);
@@ -118,8 +129,10 @@ export async function runFixAgent(
 
   const maxSteps = Number.isFinite(config.maxSteps) ? Math.max(0, Math.floor(config.maxSteps)) : 0;
   if (maxSteps === 0) {
-    return null;
+    return { proposal: null, analysis: null };
   }
+
+  let lastAnalysis: string | null = null;
 
   for (let step = 0; step < maxSteps; step++) {
     const completion = await client.chat.completions.create({
@@ -142,18 +155,20 @@ export async function runFixAgent(
     const toolCalls = message.tool_calls ?? [];
 
     if (content.trim().length > 0) {
+      lastAnalysis = content.trim();
       callbacks?.onThought?.(content);
     }
 
     if (toolCalls.length === 0) {
-      // 模型没有调用任何工具：记录它的回复并催促其继续排查，直到步数用尽。
+      // 没有工具调用：纯文本回复即最终诊断分析（例如人为测试错误、纯代码逻辑问题）。
       if (content.trim().length > 0) {
-        messages.push({ role: 'assistant', content });
+        return { proposal: null, analysis: content.trim() };
       }
+      // 空回复：给模型一次继续排查的机会，直到步数用尽。
       if (step === maxSteps - 1) {
         break;
       }
-      messages.push({ role: 'user', content: NUDGE_MESSAGE });
+      messages.push({ role: 'user', content: EMPTY_REPLY_NUDGE });
       continue;
     }
 
@@ -218,9 +233,21 @@ export async function runFixAgent(
 
     if (proposed) {
       callbacks?.onProposeCommand?.(proposed);
-      return proposed;
+      return { proposal: proposed, analysis: null };
     }
   }
 
-  return null;
+  return { proposal: null, analysis: lastAnalysis };
+}
+
+/**
+ * Backwards-compatible entry point: returns the proposal, or `null` when the
+ * model produced only a textual analysis (or nothing). Use
+ * {@link runFixAgentDetailed} to also receive that analysis text.
+ */
+export async function runFixAgent(
+  params: RunFixAgentParams,
+): Promise<(ProposedCommand & { warning?: string }) | null> {
+  const { proposal } = await runFixAgentDetailed(params);
+  return proposal;
 }

@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import ora, { type Ora } from 'ora';
+import { MAX_LINES_PER_READ } from '../tools/fs.js';
 import type { ProposedCommand } from '../types.js';
 
 export type Proposal = ProposedCommand & { warning?: string };
@@ -45,4 +46,60 @@ export function renderProposal(proposal: Proposal): void {
 
 function formatRisk(level: ProposedCommand['riskLevel']): string {
   return RISK_STYLE[level](level.toUpperCase());
+}
+
+function toLineNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === 'string' && /^\s*-?\d+\s*$/.test(value)) return Number.parseInt(value, 10);
+  return null;
+}
+
+/**
+ * Human-readable trace for a read-only investigation tool, e.g.
+ * `已读取 tmp-bug.mjs (1-120)` or `已列出目录 .`. Returns `null` for tools
+ * that should not leave a trace line.
+ */
+export function formatToolTrace(name: string, args: Record<string, unknown>): string | null {
+  const pathArg =
+    typeof args.path === 'string' && args.path.trim().length > 0 ? args.path.trim() : null;
+
+  if (name === 'read_file') {
+    const start = Math.max(1, toLineNumber(args.start_line ?? args.startLine) ?? 1);
+    const end = toLineNumber(args.end_line ?? args.endLine) ?? start + MAX_LINES_PER_READ - 1;
+    return `已读取 ${pathArg ?? '(未知文件)'} (${start}-${end})`;
+  }
+
+  if (name === 'list_dir') {
+    return `已列出目录 ${pathArg ?? '.'}`;
+  }
+
+  return null;
+}
+
+/**
+ * Print a low-key grey trace line above the spinner so the user can see which
+ * read-only tools the agent actually invoked. The spinner is stopped first so
+ * the line lands on a clean row, then restarted without leaving ghost frames.
+ */
+export function renderToolTrace(
+  name: string,
+  args: Record<string, unknown>,
+  spinner?: Ora,
+): void {
+  const trace = formatToolTrace(name, args);
+  if (!trace) return;
+
+  const wasSpinning = spinner?.isSpinning === true;
+  if (wasSpinning) spinner?.stop();
+  console.log(chalk.dim(`  ↳ ${trace}`));
+  if (wasSpinning) spinner?.start();
+}
+
+/** Print the agent's plain-text diagnosis when it produced no command proposal. */
+export function renderAnalysis(analysis: string): void {
+  const body = analysis.trim();
+  if (body.length === 0) return;
+
+  const rule = chalk.gray('─'.repeat(56));
+  console.log(['', rule, chalk.bold('诊断分析'), '', body, '', rule].join('\n'));
 }

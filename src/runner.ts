@@ -2,8 +2,39 @@ import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import type { CommandResult } from './types.js';
 
+export interface ExecutionShell {
+  /** Shell name reported to the Agent via `EnvContext.shell`. */
+  name: string;
+  /** Shell executable passed to `spawn`'s `shell` option. */
+  executable: string;
+}
+
 /**
- * Execute a shell command via `spawn(..., { shell: true })`.
+ * Single source of truth for which shell executes commands.
+ *
+ * - Windows: always `cmd.exe` (ComSpec). `cli.ts` quotes argv tokens with
+ *   cmd.exe rules (`""` escaping), and handing the command to PowerShell would
+ *   conflict with that quoting plus add startup and encoding overhead. The
+ *   reported shell is `cmd.exe` even when errpilot itself was launched from
+ *   PowerShell or Git Bash, so the Agent only ever generates syntax that the
+ *   executing shell understands.
+ * - Unix: the user's `$SHELL` (falling back to `/bin/sh`), used both for
+ *   spawning and for reporting.
+ */
+export function getExecutionShell(): ExecutionShell {
+  if (process.platform === 'win32') {
+    return {
+      name: 'cmd.exe',
+      executable: process.env.ComSpec || 'cmd.exe',
+    };
+  }
+
+  const shell = process.env.SHELL?.trim() || '/bin/sh';
+  return { name: shell, executable: shell };
+}
+
+/**
+ * Execute a shell command through {@link getExecutionShell}.
  *
  * - stdout/stderr are streamed to the current terminal in real time so the
  *   user sees normal output, while a full copy is buffered in memory.
@@ -40,7 +71,7 @@ export function runCommand(command: string): Promise<CommandResult> {
     let child;
     try {
       child = spawn(command, {
-        shell: true,
+        shell: getExecutionShell().executable,
         stdio: ['inherit', 'pipe', 'pipe'],
         windowsHide: true,
       });

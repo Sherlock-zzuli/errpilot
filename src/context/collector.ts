@@ -1,6 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { getExecutionShell } from '../runner.js';
 import type { EnvContext } from '../types.js';
 
 /** Project marker files we look for in the first level of `cwd`. */
@@ -19,27 +20,6 @@ const PROJECT_MARKER_FILES = [
 const MARKER_LOOKUP = new Map<string, string>(
   PROJECT_MARKER_FILES.map((file) => [file.toLowerCase(), file]),
 );
-
-/** Best-effort detection of the shell the user is currently running. */
-function detectShell(): string {
-  const env = process.env;
-
-  if (process.platform === 'win32') {
-    // Git Bash / MSYS2 / Cygwin terminals export SHELL even on Windows.
-    if (env.SHELL) {
-      return env.SHELL;
-    }
-
-    // PowerShell exports PSModulePath pointing at its module directories.
-    if (env.PSModulePath && /powershell/i.test(env.PSModulePath)) {
-      return /[\\/]PowerShell[\\/]\d+/i.test(env.PSModulePath) ? 'pwsh' : 'powershell';
-    }
-
-    return env.ComSpec ?? 'cmd.exe';
-  }
-
-  return env.SHELL ?? '/bin/sh';
-}
 
 /** Find project marker files (first level only) inside `cwd`. */
 async function findProjectFiles(cwd: string): Promise<string[]> {
@@ -67,8 +47,11 @@ async function findProjectFiles(cwd: string): Promise<string[]> {
 }
 
 /**
- * Collect a lightweight snapshot of the environment: OS, current shell,
- * working directory and the project marker files present in it.
+ * Collect a lightweight snapshot of the environment: OS, shell, working
+ * directory and the project marker files present in it.
+ *
+ * `shell` comes from the same resolver `runCommand` uses, so what the Agent is
+ * told is always the shell that will actually execute its commands.
  */
 export async function collectEnvContext(cwd: string = process.cwd()): Promise<EnvContext> {
   const resolvedCwd = path.resolve(cwd);
@@ -76,7 +59,7 @@ export async function collectEnvContext(cwd: string = process.cwd()): Promise<En
 
   return {
     os: `${os.platform()} ${os.release()}`,
-    shell: detectShell(),
+    shell: getExecutionShell().name,
     cwd: resolvedCwd,
     projectFiles,
   };

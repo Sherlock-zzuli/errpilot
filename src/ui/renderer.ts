@@ -1,7 +1,8 @@
 import chalk from 'chalk';
 import ora, { type Ora } from 'ora';
+import prompts from 'prompts';
 import { MAX_LINES_PER_READ } from '../tools/fs.js';
-import type { ProposedCommand } from '../types.js';
+import type { AgentRunStats, ProposedCommand } from '../types.js';
 
 export type Proposal = ProposedCommand & { warning?: string };
 
@@ -54,26 +55,43 @@ function toLineNumber(value: unknown): number | null {
   return null;
 }
 
+/** Longest search query shown in a trace line before it is cut with an ellipsis. */
+const MAX_TRACE_QUERY_LENGTH = 60;
+
 /**
  * Human-readable trace for a read-only investigation tool, e.g.
- * `已读取 tmp-bug.mjs (1-120)` or `已列出目录 .`. Returns `null` for tools
- * that should not leave a trace line.
+ * `已读取 tmp-bug.mjs (1-120)`, `已列出目录 .` or `已搜索 "foo" (src)`.
+ * Read-only tools without a dedicated format fall back to `已调用 <tool>`;
+ * tools that are not read-only investigations (`propose_command`, command
+ * execution) return `null` so they leave no trace line.
  */
 export function formatToolTrace(name: string, args: Record<string, unknown>): string | null {
   const pathArg =
     typeof args.path === 'string' && args.path.trim().length > 0 ? args.path.trim() : null;
 
   if (name === 'read_file') {
-    const start = Math.max(1, toLineNumber(args.start_line ?? args.startLine) ?? 1);
-    const end = toLineNumber(args.end_line ?? args.endLine) ?? start + MAX_LINES_PER_READ - 1;
-    return `已读取 ${pathArg ?? '(未知文件)'} (${start}-${end})`;
+    const start = toLineNumber(args.start_line ?? args.startLine);
+    const end = toLineNumber(args.end_line ?? args.endLine);
+    const range = start !== null && end !== null ? ` (${start}-${end})` : '';
+    return `已读取 ${pathArg ?? '(未知文件)'}${range}`;
   }
 
   if (name === 'list_dir') {
     return `已列出目录 ${pathArg ?? '.'}`;
   }
 
-  return null;
+  if (name === 'search_text') {
+    // Collapse whitespace and cut long queries so one trace never wraps the row.
+    const flat = (typeof args.query === 'string' ? args.query.trim() : '').replace(/\s+/g, ' ');
+    const query = flat.length > MAX_TRACE_QUERY_LENGTH ? `${flat.slice(0, MAX_TRACE_QUERY_LENGTH)}…` : flat;
+    return `已搜索 "${query}" (${pathArg ?? '.'})`;
+  }
+
+  if (name === 'propose_command' || name === 'run_command' || name === 'write_file') {
+    return null;
+  }
+
+  return `已调用 ${name}`;
 }
 
 /**
@@ -81,11 +99,7 @@ export function formatToolTrace(name: string, args: Record<string, unknown>): st
  * read-only tools the agent actually invoked. The spinner is stopped first so
  * the line lands on a clean row, then restarted without leaving ghost frames.
  */
-export function renderToolTrace(
-  name: string,
-  args: Record<string, unknown>,
-  spinner?: Ora,
-): void {
+export function renderToolTrace(name: string, args: Record<string, unknown>, spinner?: Ora): void {
   const trace = formatToolTrace(name, args);
   if (!trace) return;
 
@@ -95,7 +109,91 @@ export function renderToolTrace(
   if (wasSpinning) spinner?.start();
 }
 
-/** Print the agent's plain-text diagnosis when it produced no command proposal. */
+/** Format `durationMs` as `420ms` below one second, otherwise as `2.4s`. */
+function formatDuration(durationMs: number): string {
+  return durationMs < 1000 ? `${Math.max(0, Math.round(durationMs))}ms` : `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+/**
+ * Compact single-line summary of an agent run, e.g. `3 步 · 1,204 tokens · 2.4s`.
+ * The token segment is omitted when the provider did not report usage, and the
+ * redaction note only appears when something was actually redacted.
+ */
+export function formatRunStats(stats: AgentRunStats): string {
+  const segments = [`${stats.steps} 步`];
+  if (typeof stats.totalTokens === 'number' && Number.isFinite(stats.totalTokens)) {
+    segments.push(`${stats.totalTokens.toLocaleString('en-US')} tokens`);
+  }
+  segments.push(formatDuration(stats.durationMs));
+
+  let line = segments.join(' · ');
+  if (stats.redactedCount > 0) {
+    line += chalk.hex('#D69153')(` · 已脱敏 ${stats.redactedCount} 处敏感信息`);
+  }
+  return chalk.gray(line);
+}
+
+/**
+ * Print the run statistics footer below the diagnosis or proposal. A missing
+ * `stats` prints nothing, so an older agent loop stays compatible.
+ */
+export function renderRunStats(stats: AgentRunStats | undefined): void {
+  if (stats) console.log(formatRunStats(stats));
+}
+
+/** Ask whether to re-run the original command to confirm the fix. Ctrl+C ends the loop. */
+export async function promptVerifyFix(originalCommand: string): Promise<'verify' | 'skip'> {
+  const { action } = await prompts(
+    {
+      type: 'select',
+      name: 'action',
+      message: '是否重新运行原命令验证修复？',
+      choices: [
+        { title: `重新运行原命令验证`, value: 'verify' },
+        { title: '结束', value: 'skip' },
+      ],
+      initial: 0,
+      hint: `- ${originalCommand}`,
+    },
+    { onCancel: () => false },
+  );
+  return action === 'verify' ? 'verify' : 'skip';
+}
+
+/** Ask whether to keep diagnosing after a failed verification. Ctrl+C answers no. */
+export async function promptRetryDiagnosis(): Promise<boolean> {
+  const { retry } = await prompts(
+    {
+      type: 'confirm',
+      name: 'retry',
+      message: '验证仍未通过，是否针对新的报错继续排错？',
+      initial: true,
+    },
+    { onCancel: () => false },
+  );
+  return retry === true;
+}
+
+/** Print the header shown before the original command is re-run. */
+export function renderVerifyHeader(originalCommand: string): void {
+  const rule = chalk.gray('─'.repeat(56));
+  console.log(['', rule, `${chalk.bold('复验')}  ${chalk.cyan(originalCommand)}`, ''].join('\n'));
+}
+
+/**
+ * Print the verification outcome: green on exit code `0`, red otherwise.
+ * `durationMs` is the wall-clock time of the verification run.
+ */
+export function renderVerifyResult(exitCode: number, durationMs: number): void {
+  const label = `耗时 ${formatDuration(durationMs)}`;
+  if (exitCode === 0) {
+    console.log(chalk.green(`✔ 验证通过（${label}）`));
+    return;
+  }
+  console.log(chalk.red(`✖ 验证未通过（退出码 ${exitCode}，${label}）`));
+}
+
+/** Print the agent's plain-text diagnosis when no command was proposed. */
 export function renderAnalysis(analysis: string): void {
   const body = analysis.trim();
   if (body.length === 0) return;

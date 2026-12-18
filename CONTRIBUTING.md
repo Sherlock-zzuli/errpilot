@@ -4,7 +4,7 @@ Thanks for your interest in improving errpilot. This page covers what you need t
 
 ## Development setup
 
-- Node.js `>= 20` and npm
+- Node.js `>= 22.18.0` and npm
 - A Git checkout of the repository
 
 ```bash

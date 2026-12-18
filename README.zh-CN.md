@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
+[![Node >= 22.18.0](https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg)](./package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.x-3178c6.svg)](./package.json)
 
 > 录制完成后，这里会放一段简短的演示 GIF。
@@ -197,7 +197,7 @@ src/
 
 ## 开发
 
-需要 Node.js `>= 20`。
+需要 Node.js `>= 22.18.0`。
 
 ```bash
 npm run dev        # tsx watch src/cli.ts —— 直接从源码运行 CLI

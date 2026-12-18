@@ -6,7 +6,7 @@ English | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](./package.json)
+[![Node >= 22.18.0](https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg)](./package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.x-3178c6.svg)](./package.json)
 
 > A short demo GIF will live here once recorded.
@@ -197,7 +197,7 @@ Safety comes from four layers:
 
 ## Development
 
-Requires Node.js `>= 20`.
+Requires Node.js `>= 22.18.0`.
 
 ```bash
 npm run dev        # tsx watch src/cli.ts — run the CLI from source

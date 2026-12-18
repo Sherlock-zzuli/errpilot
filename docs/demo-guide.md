@@ -1,6 +1,20 @@
 # Demo recording guide
 
-A short checklist for recording the errpilot demo GIF. The target is a 20–30 second clip at roughly 960×540 that shows the tool doing something useful without exposing anything personal.
+A short checklist for recording the errpilot demo GIF. The target is a 10–15 second clip at roughly 960×540 that shows the tool doing something useful without exposing anything personal.
+
+## Reproducible recording (recommended)
+
+The committed `assets/demo.gif` is rendered with [VHS](https://github.com/charmbracelet/vhs) from `docs/demo.tape`, driven by `scripts/record-demo.mjs`:
+
+```bash
+npm run build          # make sure dist/cli.js is current
+npm run demo:record    # local mock model + isolated temp workspace -> assets/demo.gif
+```
+
+- The script points the `ERRPILOT_*` environment variables at a local OpenAI-compatible mock server on `127.0.0.1`, so no real API key or quota is used.
+- Recording happens in a throwaway temp folder that only contains `tmp-bug.mjs`, so no personal paths appear on screen.
+- `npm run demo:manual` starts the same mock server and prints a ready-made shell command for recording manually with ScreenToGif instead of VHS.
+- Requirements: `vhs` and `ffmpeg` on `PATH` (Windows: `winget install charmbracelet.vhs` and `winget install Gyan.FFmpeg`).
 
 ## Prepare
 
@@ -78,7 +92,7 @@ If the agent proposes a command that the sandbox rates `HIGH`, the card shows th
 
 ## `demo.tape` for VHS
 
-[VHS](https://github.com/charmbracelet/vhs) records a terminal from a tape file. Save this as `demo.tape` and run `vhs demo.tape`.
+[VHS](https://github.com/charmbracelet/vhs) records a terminal from a tape file. The tape used for the README GIF lives at `docs/demo.tape`; the snippet below is a minimal example that you can save as `demo.tape` and run with `vhs demo.tape`.
 
 ```tape
 # demo.tape — record with: vhs demo.tape
@@ -133,18 +147,11 @@ Whatever tool you use, review the final GIF frame by frame for keys, usernames a
 
 ## After recording
 
-1. Save the GIF as `assets/demo.gif` in the repository (create the `assets/` directory).
-2. In both `README.md` and `README.zh-CN.md`, replace the placeholder block near the top:
+1. Save the GIF as `assets/demo.gif` in the repository (create the `assets/` directory). `npm run demo:record` does this for you.
+2. In both `README.md` and `README.zh-CN.md`, embed it near the top:
 
    ```md
-   > A short demo GIF will live here once recorded.
-   > <!-- ![demo](./assets/demo.gif) -->
-   ```
-
-   with the real embed:
-
-   ```md
-   ![errpilot diagnosing a failing command](./assets/demo.gif)
+   ![demo](./assets/demo.gif)
    ```
 
 3. Keep the GIF under about 5 MB so the README stays fast to load. If it is larger, shorten the `Sleep` values or split it into two clips.

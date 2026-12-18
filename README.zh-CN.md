@@ -1,17 +1,29 @@
-[English](./README.md) | 简体中文
+<div align="center">
 
-# errpilot
+  <img src="./assets/mascot.png" alt="errpilot mascot" width="140" />
 
-**终端里的 AI 排错副驾：用 `ep` 包住任意命令，命令失败时，Agent 会先阅读你的真实代码，再提出一个需要你确认才会执行的修复方案。**
+  <h1>errpilot</h1>
 
-[![CI](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node >= 22.18.0](https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg)](./package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-7.x-3178c6.svg)](./package.json)
+  <p><strong>终端里的 AI 排错副驾：用 <code>ep</code> 包住任意命令，命令失败时，Agent 会先阅读你的真实代码，再提出一个需要你确认才会执行的修复方案。</strong></p>
 
-> 录制完成后，这里会放一段简短的演示 GIF。
-> <!-- ![demo](./assets/demo.gif) -->
-> 录制清单见 [docs/demo-guide.md](./docs/demo-guide.md)。
+  <p>
+    <a href="./README.md">English</a>
+    &nbsp;|&nbsp;
+    <a href="./README.zh-CN.md">简体中文</a>
+  </p>
+
+  <p>
+    <a href="https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml"><img src="https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+    <a href="./package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg" alt="Node >= 22.18.0" /></a>
+    <a href="./package.json"><img src="https://img.shields.io/badge/TypeScript-7.x-3178c6.svg" alt="TypeScript" /></a>
+  </p>
+
+</div>
+
+![demo](./assets/demo.gif)
+
+*演示使用本地 Mock 模型通过 `npm run demo:record` 录制（画面不含真实 API Key）。录制清单见 [docs/demo-guide.md](./docs/demo-guide.md)。*
 
 ## 为什么选择 errpilot
 
@@ -210,7 +222,7 @@ npm test           # 单元测试
 
 - [ ] `ep hook` —— Shell 钩子，命令失败后无需重新输入 `ep` 即可排错
 - [ ] 发布到 npm
-- [ ] README 中加入演示 GIF
+- [x] README 中加入演示 GIF
 - [ ] 界面 / 分析输出支持更多语言
 - [ ] 更完善的测试覆盖
 

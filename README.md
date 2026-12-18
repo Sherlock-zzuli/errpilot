@@ -1,17 +1,29 @@
-English | [简体中文](./README.zh-CN.md)
+<div align="center">
 
-# errpilot
+  <img src="./assets/mascot.png" alt="errpilot mascot" width="140" />
 
-**An AI debugging copilot for your terminal: wrap any command with `ep`, and when it fails, an agent reads your real code and proposes a fix you approve before anything runs.**
+  <h1>errpilot</h1>
 
-[![CI](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node >= 22.18.0](https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg)](./package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-7.x-3178c6.svg)](./package.json)
+  <p><strong>An AI debugging copilot for your terminal: wrap any command with <code>ep</code>, and when it fails, an agent reads your real code and proposes a fix you approve before anything runs.</strong></p>
 
-> A short demo GIF will live here once recorded.
-> <!-- ![demo](./assets/demo.gif) -->
-> See [docs/demo-guide.md](./docs/demo-guide.md) for the recording checklist.
+  <p>
+    <a href="./README.md">English</a>
+    &nbsp;|&nbsp;
+    <a href="./README.zh-CN.md">简体中文</a>
+  </p>
+
+  <p>
+    <a href="https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml"><img src="https://github.com/Sherlock-zzuli/errpilot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+    <a href="./package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg" alt="Node >= 22.18.0" /></a>
+    <a href="./package.json"><img src="https://img.shields.io/badge/TypeScript-7.x-3178c6.svg" alt="TypeScript" /></a>
+  </p>
+
+</div>
+
+![demo](./assets/demo.gif)
+
+*Demo recorded with a local mock model via `npm run demo:record` (no real API key shown). See [docs/demo-guide.md](./docs/demo-guide.md) for the recording checklist.*
 
 ## Why errpilot
 
@@ -210,7 +222,7 @@ npm test           # unit tests
 
 - [ ] `ep hook` — shell hooks so a failing command can be diagnosed without re-typing `ep`
 - [ ] Publish to npm
-- [ ] Demo GIF in the README
+- [x] Demo GIF in the README
 - [ ] More languages for the UI / analysis output
 - [ ] Broader test coverage
 

@@ -2,16 +2,27 @@ import type {
   ChatCompletionAssistantMessageParam,
   ChatCompletionMessageParam,
 } from 'openai/resources/chat/completions';
-import type { CommandResult, Config, EnvContext, ProposedCommand } from '../types.js';
+import type {
+  AgentRunStats,
+  CommandResult,
+  Config,
+  EnvContext,
+  ProposedCommand,
+} from '../types.js';
+import { redactSecrets } from '../core/redactor.js';
 import { executeReadOnlyTool, TOOLS_SCHEMA } from '../tools/registry.js';
 import { assessRisk } from '../tools/sandbox.js';
 import { createLLMClient } from './llm.js';
 import { buildUserPrompt, SYSTEM_PROMPT } from './prompt.js';
 
+export type { AgentRunStats };
+
 export interface AgentCallbacks {
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
   onThought?: (text: string) => void;
   onProposeCommand?: (proposal: ProposedCommand & { warning?: string }) => void;
+  /** Optional fallback for `RunFixAgentParams.allowSensitive` (default: `false`). */
+  allowSensitive?: boolean;
 }
 
 export interface RunFixAgentParams {
@@ -20,6 +31,12 @@ export interface RunFixAgentParams {
   truncatedLog: string;
   envContext: EnvContext;
   callbacks?: AgentCallbacks;
+  /**
+   * Allow read_file / search_text to access sensitive files such as `.env`
+   * (default: `false`). Their output is still redacted before being sent to the
+   * model.
+   */
+  allowSensitive?: boolean;
 }
 
 /** Full outcome of an agent run, including plain-text diagnosis when no command was proposed. */
@@ -31,6 +48,8 @@ export interface FixAgentResult {
    * model's root-cause analysis (if any) so callers can still show it.
    */
   analysis: string | null;
+  /** Runtime statistics for this run (always present for a completed run). */
+  stats?: AgentRunStats;
 }
 
 type RiskLevel = ProposedCommand['riskLevel'];
@@ -39,7 +58,7 @@ type Proposal = ProposedCommand & { warning?: string };
 const RISK_ORDER: Record<RiskLevel, number> = { low: 0, medium: 1, high: 2 };
 
 const EMPTY_REPLY_NUDGE =
-  '请继续排查：使用 read_file / list_dir 查证相关文件，或直接给出诊断分析，或调用 propose_command 提交修复方案。';
+  '请继续排查：使用 read_file / list_dir / search_text 查证相关文件，或直接给出诊断分析，或调用 propose_command 提交修复方案。';
 
 function isRiskLevel(value: unknown): value is RiskLevel {
   return value === 'low' || value === 'medium' || value === 'high';
@@ -107,9 +126,92 @@ function buildProposal(args: Record<string, unknown>): ProposalResult {
   return { ok: true, proposal };
 }
 
+interface RedactedInitialContext {
+  commandResult: CommandResult;
+  truncatedLog: string;
+  redactedCount: number;
+}
+
 /**
- * Run the ReAct agent loop and return both the proposal (if any) and the
- * model's last analysis text.
+ * Redact the failed command and the (truncated) terminal output before they are
+ * embedded in the prompt sent to the model. Raw stdout/stderr fallback is
+ * redacted too, and the caller's `commandResult` is never mutated so local
+ * terminal output stays untouched.
+ */
+function redactInitialContext(
+  commandResult: CommandResult,
+  truncatedLog: string,
+): RedactedInitialContext {
+  let redactedCount = 0;
+
+  const commandRedaction = redactSecrets(commandResult.command);
+  redactedCount += commandRedaction.redactedCount;
+
+  const normalizedLog = typeof truncatedLog === 'string' ? truncatedLog : '';
+  const fallbackLog = [commandResult.stdout, commandResult.stderr]
+    .filter((part) => typeof part === 'string' && part.trim().length > 0)
+    .join('\n');
+  const rawLog = normalizedLog.trim().length > 0 ? normalizedLog : fallbackLog;
+  const logRedaction = redactSecrets(rawLog);
+  redactedCount += logRedaction.redactedCount;
+
+  const redactedResult: CommandResult = {
+    ...commandResult,
+    command: commandRedaction.text,
+    // buildUserPrompt only falls back to stdout/stderr when truncatedLog is empty.
+    // Clearing them guarantees that no unredacted output can reach the prompt.
+    stdout: '',
+    stderr: '',
+  };
+
+  return {
+    commandResult: redactedResult,
+    truncatedLog: logRedaction.text,
+    redactedCount,
+  };
+}
+
+interface TokenTotals {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
+/** Accumulate OpenAI `usage` fields across calls; absent fields stay `undefined`. */
+function accumulateUsage(totals: TokenTotals, usage: unknown): void {
+  if (usage === null || typeof usage !== 'object') return;
+  const record = usage as Record<string, unknown>;
+  const add = (field: keyof TokenTotals, key: string): void => {
+    const value = record[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      totals[field] = (totals[field] ?? 0) + value;
+    }
+  };
+  add('promptTokens', 'prompt_tokens');
+  add('completionTokens', 'completion_tokens');
+  add('totalTokens', 'total_tokens');
+}
+
+function buildStats(
+  startedAt: number,
+  steps: number,
+  redactedCount: number,
+  tokens: TokenTotals,
+): AgentRunStats {
+  const stats: AgentRunStats = {
+    steps,
+    durationMs: Math.max(0, Date.now() - startedAt),
+    redactedCount,
+  };
+  if (tokens.promptTokens !== undefined) stats.promptTokens = tokens.promptTokens;
+  if (tokens.completionTokens !== undefined) stats.completionTokens = tokens.completionTokens;
+  if (tokens.totalTokens !== undefined) stats.totalTokens = tokens.totalTokens;
+  return stats;
+}
+
+/**
+ * Run the ReAct agent loop and return the proposal (if any), the model's last
+ * analysis text and run statistics.
  *
  * The model alternates between thinking, calling read-only tools to
  * investigate the project, and finally either calling `propose_command` to
@@ -117,19 +219,41 @@ function buildProposal(args: Record<string, unknown>): ProposalResult {
  * calls) is treated as the final diagnosis and returned as `analysis`; if the
  * loop exhausts `config.maxSteps`, the last non-empty assistant text is kept
  * as `analysis` as well. LLM API errors are propagated to the caller.
+ *
+ * All outbound data (initial error context and every read-only tool result) is
+ * passed through `redactSecrets` before being written to the LLM messages;
+ * `stats.redactedCount` accumulates the replacements across the whole run.
  */
 export async function runFixAgentDetailed(params: RunFixAgentParams): Promise<FixAgentResult> {
-  const { config, commandResult, truncatedLog, envContext, callbacks } = params;
+  const startedAt = Date.now();
+  const { config, commandResult, truncatedLog, envContext, callbacks, allowSensitive } = params;
+  const effectiveAllowSensitive = allowSensitive ?? callbacks?.allowSensitive ?? false;
+
+  const initialContext = redactInitialContext(commandResult, truncatedLog);
+  let redactedCount = initialContext.redactedCount;
+  const tokens: TokenTotals = {};
+  let steps = 0;
 
   const client = createLLMClient(config);
   const messages: ChatCompletionMessageParam[] = [
     { role: 'system', content: SYSTEM_PROMPT },
-    { role: 'user', content: buildUserPrompt(commandResult, truncatedLog, envContext) },
+    {
+      role: 'user',
+      content: buildUserPrompt(
+        initialContext.commandResult,
+        initialContext.truncatedLog,
+        envContext,
+      ),
+    },
   ];
 
   const maxSteps = Number.isFinite(config.maxSteps) ? Math.max(0, Math.floor(config.maxSteps)) : 0;
   if (maxSteps === 0) {
-    return { proposal: null, analysis: null };
+    return {
+      proposal: null,
+      analysis: null,
+      stats: buildStats(startedAt, steps, redactedCount, tokens),
+    };
   }
 
   let lastAnalysis: string | null = null;
@@ -141,8 +265,10 @@ export async function runFixAgentDetailed(params: RunFixAgentParams): Promise<Fi
       tools: TOOLS_SCHEMA,
       tool_choice: 'auto',
     });
+    steps += 1;
+    accumulateUsage(tokens, completion.usage);
 
-    const message = completion.choices[0]?.message;
+    const message = completion.choices?.[0]?.message;
     if (!message) {
       break;
     }
@@ -162,7 +288,11 @@ export async function runFixAgentDetailed(params: RunFixAgentParams): Promise<Fi
     if (toolCalls.length === 0) {
       // 没有工具调用：纯文本回复即最终诊断分析（例如人为测试错误、纯代码逻辑问题）。
       if (content.trim().length > 0) {
-        return { proposal: null, analysis: content.trim() };
+        return {
+          proposal: null,
+          analysis: content.trim(),
+          stats: buildStats(startedAt, steps, redactedCount, tokens),
+        };
       }
       // 空回复：给模型一次继续排查的机会，直到步数用尽。
       if (step === maxSteps - 1) {
@@ -223,21 +353,33 @@ export async function runFixAgentDetailed(params: RunFixAgentParams): Promise<Fi
       }
 
       callbacks?.onToolCall?.(toolName, toolArgs);
-      const toolResult = await executeReadOnlyTool(toolName, toolArgs, envContext.cwd);
+      const toolResult = await executeReadOnlyTool(toolName, toolArgs, envContext.cwd, {
+        allowSensitive: effectiveAllowSensitive === true,
+      });
+      const toolRedaction = redactSecrets(toolResult);
+      redactedCount += toolRedaction.redactedCount;
       messages.push({
         role: 'tool',
         tool_call_id: toolCall.id,
-        content: toolResult,
+        content: toolRedaction.text,
       });
     }
 
     if (proposed) {
       callbacks?.onProposeCommand?.(proposed);
-      return { proposal: proposed, analysis: null };
+      return {
+        proposal: proposed,
+        analysis: null,
+        stats: buildStats(startedAt, steps, redactedCount, tokens),
+      };
     }
   }
 
-  return { proposal: null, analysis: lastAnalysis };
+  return {
+    proposal: null,
+    analysis: lastAnalysis,
+    stats: buildStats(startedAt, steps, redactedCount, tokens),
+  };
 }
 
 /**

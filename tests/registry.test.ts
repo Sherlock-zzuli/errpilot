@@ -29,6 +29,10 @@ before(async () => {
     Array.from({ length: 10 }, (_, i) => `row ${i + 1}`).join('\n'),
   );
   await writeFile(path.join(workspace, 'src', 'index.ts'), 'export const value = 42;\n');
+  await writeFile(
+    path.join(workspace, '.env'),
+    'API_KEY=sk-abcdefghijklmnopqrstuvwxyz\nDB_PASSWORD=supersecret123\n',
+  );
   await writeFile(path.join(root, 'outside.txt'), 'secret');
 });
 
@@ -37,11 +41,11 @@ after(async () => {
 });
 
 describe('TOOLS_SCHEMA', () => {
-  test('exposes exactly read_file, list_dir and propose_command', () => {
-    assert.equal(TOOLS_SCHEMA.length, 3);
+  test('exposes exactly read_file, list_dir, search_text and propose_command', () => {
+    assert.equal(TOOLS_SCHEMA.length, 4);
     assert.deepEqual(
       TOOLS_SCHEMA.map((tool) => tool.function.name),
-      ['read_file', 'list_dir', 'propose_command'],
+      ['read_file', 'list_dir', 'search_text', 'propose_command'],
     );
   });
 
@@ -76,6 +80,24 @@ describe('TOOLS_SCHEMA', () => {
 
     assert.equal(params.properties?.path?.type, 'string');
     assert.deepEqual(params.required, ['path']);
+  });
+
+  test('search_text declares query as required and documents its search semantics', () => {
+    const tool = TOOLS_SCHEMA.find((item) => item.function.name === 'search_text');
+    assert.ok(tool);
+    const params = tool.function.parameters as unknown as ToolParameters;
+
+    assert.equal(params.properties?.query?.type, 'string');
+    assert.equal(params.properties?.path?.type, 'string');
+    assert.equal(params.properties?.is_regex?.type, 'boolean');
+    assert.equal(params.properties?.max_results?.type, 'integer');
+    assert.deepEqual(params.required, ['query']);
+
+    const description = tool.function.description ?? '';
+    assert.match(description, /不区分大小写/);
+    assert.match(description, /正则/);
+    assert.match(description, /node_modules/);
+    assert.match(description, /敏感文件/);
   });
 
   test('propose_command declares command, explanation and risk_level', () => {
@@ -154,18 +176,157 @@ describe('executeReadOnlyTool', () => {
     assert.match(result, /\[FILE\] index\.ts/);
   });
 
-  test('enforces path containment for both tools', async () => {
+  test('dispatches search_text with literal case-insensitive matching', async () => {
+    const result = await executeReadOnlyTool(
+      'search_text',
+      { query: 'VALUE', path: 'src' },
+      workspace,
+    );
+    assert.equal(
+      result,
+      `${path.join('src', 'index.ts')}:1: export const value = 42;`,
+    );
+  });
+
+  test('search_text supports regex mode, path and max_results arguments', async () => {
+    const regexResult = await executeReadOnlyTool(
+      'search_text',
+      { query: 'value\\s*=\\s*\\d+', path: 'src', is_regex: true },
+      workspace,
+    );
+    assert.equal(
+      regexResult,
+      `${path.join('src', 'index.ts')}:1: export const value = 42;`,
+    );
+
+    const limited = await executeReadOnlyTool(
+      'search_text',
+      { query: 'row', path: 'sample.txt', max_results: '2' },
+      workspace,
+    );
+    const lines = limited.split('\n');
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], 'sample.txt:1: row 1');
+    assert.equal(lines[1], 'sample.txt:2: row 2');
+    assert.match(lines[2] ?? '', /已截断/);
+  });
+
+  test('search_text coerces string booleans for is_regex', async () => {
+    const literal = await executeReadOnlyTool(
+      'search_text',
+      { query: 'VALUE', is_regex: 'false' },
+      workspace,
+    );
+    assert.match(literal, /value = 42/);
+
+    const regex = await executeReadOnlyTool(
+      'search_text',
+      { query: 'value\\s*=\\s*\\d+', is_regex: 'true' },
+      workspace,
+    );
+    assert.match(regex, /value = 42/);
+  });
+
+  test('search_text reports missing or invalid query arguments', async () => {
+    assert.match(await executeReadOnlyTool('search_text', {}, workspace), /参数错误/);
+    assert.match(await executeReadOnlyTool('search_text', { query: '   ' }, workspace), /参数错误/);
+    assert.match(await executeReadOnlyTool('search_text', { query: 42 }, workspace), /参数错误/);
+    const asNull = null as unknown as Record<string, unknown>;
+    assert.match(await executeReadOnlyTool('search_text', asNull, workspace), /参数错误/);
+    assert.match(
+      await executeReadOnlyTool('search_text', { query: 'value', path: 42 }, workspace),
+      /参数错误/,
+    );
+    assert.match(
+      await executeReadOnlyTool('search_text', { query: 'value', path: ['src'] }, workspace),
+      /参数错误/,
+    );
+  });
+
+  test('search_text preserves whitespace in regex queries and allows an omitted path', async () => {
+    const anchored = await executeReadOnlyTool(
+      'search_text',
+      { query: '^ ', path: 'src', is_regex: true },
+      workspace,
+    );
+    assert.match(anchored, /未找到匹配/);
+
+    const defaulted = await executeReadOnlyTool(
+      'search_text',
+      { query: 'value', path: '' },
+      workspace,
+    );
+    assert.match(defaulted, /value = 42/);
+  });
+
+  test('search_text returns a friendly error for invalid regexes', async () => {
+    const result = await executeReadOnlyTool(
+      'search_text',
+      { query: '([invalid', is_regex: true },
+      workspace,
+    );
+    assert.match(result, /无效的正则表达式/);
+  });
+
+  test('enforces path containment for all read-only tools', async () => {
     assert.match(
       await executeReadOnlyTool('read_file', { path: '../outside.txt', start_line: 1, end_line: 2 }, workspace),
       /超出/,
     );
     assert.match(await executeReadOnlyTool('list_dir', { path: '..' }, workspace), /超出/);
+    assert.match(
+      await executeReadOnlyTool('search_text', { query: 'secret', path: '..' }, workspace),
+      /超出/,
+    );
+    assert.match(
+      await executeReadOnlyTool(
+        'search_text',
+        { query: 'secret', path: path.join(root, 'outside.txt') },
+        workspace,
+      ),
+      /超出/,
+    );
   });
 
-  test('reports unknown tools', async () => {
+  test('blocks sensitive files by default and forwards allowSensitive to read_file', async () => {
+    const blocked = await executeReadOnlyTool(
+      'read_file',
+      { path: '.env', start_line: 1, end_line: 2 },
+      workspace,
+    );
+    assert.match(blocked, /隐私保护/);
+    assert.ok(blocked.includes('--allow-sensitive'));
+    assert.equal(blocked.includes('sk-abcdefghijklmnopqrstuvwxyz'), false);
+
+    const allowed = await executeReadOnlyTool(
+      'read_file',
+      { path: '.env', start_line: 1, end_line: 1 },
+      workspace,
+      { allowSensitive: true },
+    );
+    assert.equal(allowed, '1 | API_KEY=sk-abcdefghijklmnopqrstuvwxyz');
+  });
+
+  test('blocks sensitive files by default and forwards allowSensitive to search_text', async () => {
+    const blocked = await executeReadOnlyTool('search_text', { query: 'API_KEY' }, workspace);
+    assert.match(blocked, /未找到匹配/);
+    assert.ok(blocked.includes('--allow-sensitive'));
+    assert.equal(blocked.includes('sk-abcdefghijklmnopqrstuvwxyz'), false);
+
+    const allowed = await executeReadOnlyTool(
+      'search_text',
+      { query: 'API_KEY' },
+      workspace,
+      { allowSensitive: true },
+    );
+    assert.equal(allowed, '.env:1: API_KEY=sk-abcdefghijklmnopqrstuvwxyz');
+  });
+
+  test('reports unknown tools and lists search_text as available', async () => {
     const result = await executeReadOnlyTool('delete_file', { path: 'sample.txt' }, workspace);
     assert.match(result, /未知工具/);
     assert.ok(result.includes('delete_file'));
+    assert.ok(result.includes('search_text'));
   });
 
   test('refuses to execute propose_command as a read-only tool', async () => {

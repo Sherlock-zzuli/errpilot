@@ -11,8 +11,13 @@ import {
   createSpinner,
   renderAnalysis,
   renderProposal,
+  renderRunStats,
   renderToolTrace,
+  renderVerifyHeader,
+  renderVerifyResult,
   renderWelcomeBanner,
+  promptRetryDiagnosis,
+  promptVerifyFix,
   type Proposal,
 } from './ui/renderer.js';
 import type { CommandResult } from './types.js';
@@ -31,6 +36,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: '读取文件',
   list_dir: '列出目录',
   list_directory: '列出目录',
+  search_text: '搜索文本',
   search_files: '搜索文件',
   write_file: '写入文件',
   run_command: '执行命令',
@@ -153,8 +159,26 @@ function buildLog(result: CommandResult): string {
   return truncateLog(stderr || stdout);
 }
 
-/** Ask the agent for a fix and let the user run it. Exits with a non-zero code unless a fix ran. */
-async function diagnose(commandResult: CommandResult): Promise<void> {
+/** Outcome of `diagnose`: whether a fix command ran, and how it exited. */
+type DiagnoseOutcome =
+  | { kind: 'no-proposal' | 'cancelled' }
+  /** The user ran a fix command (as proposed or edited) and it exited with this code. */
+  | { kind: 'ran'; exitCode: number };
+
+/** Options shared by every `diagnose` call within one `ep` invocation. */
+type DiagnoseOptions = {
+  allowSensitive: boolean;
+};
+
+/**
+ * Ask the agent for a fix and let the user run it. Sets `process.exitCode` to
+ * the failing exit code unless a fix ran, and reports what happened so the
+ * caller can offer to verify the fix against the original command.
+ */
+async function diagnose(
+  commandResult: CommandResult,
+  options: DiagnoseOptions,
+): Promise<DiagnoseOutcome> {
   process.exitCode = commandResult.exitCode || 1;
 
   const config = await loadConfig();
@@ -164,7 +188,7 @@ async function diagnose(commandResult: CommandResult): Promise<void> {
         chalk.bold('ep init') +
         chalk.yellow('，或设置环境变量 ERRPILOT_API_KEY / ERRPILOT_BASE_URL / ERRPILOT_MODEL。'),
     );
-    return;
+    return { kind: 'cancelled' };
   }
 
   const envContext = await collectEnvContext();
@@ -184,7 +208,14 @@ async function diagnose(commandResult: CommandResult): Promise<void> {
 
   let outcome: FixAgentResult;
   try {
-    outcome = await runFixAgentDetailed({ config, commandResult, truncatedLog, envContext, callbacks });
+    outcome = await runFixAgentDetailed({
+      config,
+      commandResult,
+      truncatedLog,
+      envContext,
+      callbacks,
+      allowSensitive: options.allowSensitive,
+    });
     if (outcome.proposal) {
       spinner.succeed('已生成修复方案');
     } else {
@@ -192,7 +223,7 @@ async function diagnose(commandResult: CommandResult): Promise<void> {
     }
   } catch (error) {
     spinner.fail(`分析失败：${error instanceof Error ? error.message : String(error)}`);
-    return;
+    return { kind: 'cancelled' };
   }
 
   if (!outcome.proposal) {
@@ -202,7 +233,8 @@ async function diagnose(commandResult: CommandResult): Promise<void> {
     } else {
       console.error(chalk.yellow('未能生成可执行的修复方案。请补充报错信息后重试。'));
     }
-    return;
+    renderRunStats(outcome.stats);
+    return { kind: 'no-proposal' };
   }
 
   // The proposal comes from model output: anything but a known level is treated as the safest one.
@@ -212,10 +244,11 @@ async function diagnose(commandResult: CommandResult): Promise<void> {
   }
 
   renderProposal(proposal);
+  renderRunStats(outcome.stats);
 
   if (process.stdin.isTTY !== true) {
     console.log(chalk.gray('当前终端不支持交互，请核对后手动复制执行上面的命令。'));
-    return;
+    return { kind: 'cancelled' };
   }
 
   const { action } = await prompts(
@@ -252,16 +285,65 @@ async function diagnose(commandResult: CommandResult): Promise<void> {
 
   if (!command) {
     console.log(chalk.gray('已取消。'));
-    return;
+    return { kind: 'cancelled' };
   }
 
-  process.exitCode = (await runCommand(command)).exitCode;
+  const exitCode = (await runCommand(command)).exitCode;
+  process.exitCode = exitCode;
+  return { kind: 'ran', exitCode };
 }
 
-async function main(cmd: string[]): Promise<void> {
+/** A failed verification may be followed by at most this many re-diagnoses. */
+const MAX_VERIFY_RETRIES = 1;
+
+/**
+ * Re-run the original command until it passes or the user stops. Returns the
+ * exit code `ep` should exit with: `0` when the verification passed or the
+ * user chose to end the loop, otherwise the latest failing exit code.
+ *
+ * After a failed verification the user may re-diagnose the new output at most
+ * {@link MAX_VERIFY_RETRIES} times. A re-diagnosis that ends in another
+ * successful fix leads to one more verification run.
+ */
+async function verifyFix(
+  originalCommand: string,
+  options: DiagnoseOptions,
+): Promise<number> {
+  for (let retries = 0; ; retries++) {
+    if ((await promptVerifyFix(originalCommand)) === 'skip') return 0;
+
+    renderVerifyHeader(originalCommand);
+    const verification = await runCommand(originalCommand);
+    renderVerifyResult(verification.exitCode, verification.durationMs);
+    if (verification.exitCode === 0) return 0;
+
+    // Still failing: either stop here, or diagnose the new output once more.
+    if (retries >= MAX_VERIFY_RETRIES || !(await promptRetryDiagnosis())) {
+      return verification.exitCode;
+    }
+
+    const outcome = await diagnose(verification, options);
+    // Exit with the latest code whenever the user did not run a successful fix.
+    if (outcome.kind !== 'ran' || outcome.exitCode !== 0) return verification.exitCode;
+  }
+}
+
+async function main(cmd: string[], options: DiagnoseOptions): Promise<void> {
   if (cmd.length > 0) {
     const result = await runCommand(joinCommand(cmd));
-    if (result.exitCode !== 0) await diagnose(result);
+    if (result.exitCode !== 0) {
+      const outcome = await diagnose(result, options);
+      // Verify only after a fix command actually ran and succeeded, on a fully
+      // interactive terminal. Piped stdin/stdout never reach this prompt.
+      if (
+        outcome.kind === 'ran' &&
+        outcome.exitCode === 0 &&
+        process.stdin.isTTY === true &&
+        process.stdout.isTTY === true
+      ) {
+        process.exitCode = await verifyFix(result.command, options);
+      }
+    }
     return;
   }
 
@@ -282,13 +364,17 @@ async function main(cmd: string[]): Promise<void> {
     return;
   }
 
-  await diagnose({
-    command: '(piped stdin)',
-    exitCode: 1,
-    stdout: '',
-    stderr: stdinText,
-    durationMs: 0,
-  });
+  // No verification loop for piped input: there is no original command to re-run.
+  await diagnose(
+    {
+      command: '(piped stdin)',
+      exitCode: 1,
+      stdout: '',
+      stderr: stdinText,
+      durationMs: 0,
+    },
+    options,
+  );
 }
 
 const program = new Command()
@@ -297,11 +383,14 @@ const program = new Command()
   // Everything after `ep` belongs to the wrapped command, including short/long options.
   .enablePositionalOptions()
   .passThroughOptions()
-  .allowUnknownOption();
+  .allowUnknownOption()
+  .option('--allow-sensitive', '允许 Agent 读取 .env、密钥等敏感文件（外发仍会自动脱敏）');
 
 program.command('init').description('交互式配置 API Key、Base URL、模型与最大步数').action(runInit);
 
-program.arguments('[cmd...]').action((cmd: string[]) => main(cmd));
+program.arguments('[cmd...]').action((cmd: string[], options: { allowSensitive?: boolean }) =>
+  main(cmd, { allowSensitive: options.allowSensitive === true }),
+);
 
 // With pass-through options, `--version` would be wrapped as a command; intercept it here.
 if (process.argv[2] === '--version' || process.argv[2] === '-v') {

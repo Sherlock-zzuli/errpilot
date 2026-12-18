@@ -35,5 +35,18 @@ export interface ProposedCommand {
   riskLevel: 'low' | 'medium' | 'high';
 }
 
+/**
+ * Timing, token-usage and redaction statistics for a single agent run.
+ * Token fields stay `undefined` when the provider did not report `usage`.
+ */
+export interface AgentRunStats {
+  steps: number;
+  durationMs: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  redactedCount: number;
+}
+
 /** Handler for a tool exposed to the AI agent. */
 export type ToolHandler = (args: Record<string, any>) => Promise<string>;

@@ -2,7 +2,13 @@ import type {
   ChatCompletionAssistantMessageParam,
   ChatCompletionMessageParam,
 } from 'openai/resources/chat/completions';
-import type { CommandResult, Config, EnvContext, ProposedCommand } from '../types.js';
+import type {
+  AgentRunStats,
+  CommandResult,
+  Config,
+  EnvContext,
+  ProposedCommand,
+} from '../types.js';
 import { executeReadOnlyTool, TOOLS_SCHEMA } from '../tools/registry.js';
 import { assessRisk } from '../tools/sandbox.js';
 import { createLLMClient } from './llm.js';
@@ -12,6 +18,8 @@ export interface AgentCallbacks {
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
   onThought?: (text: string) => void;
   onProposeCommand?: (proposal: ProposedCommand & { warning?: string }) => void;
+  /** Optional fallback for `RunFixAgentParams.allowSensitive` (default: `false`). */
+  allowSensitive?: boolean;
 }
 
 export interface RunFixAgentParams {
@@ -20,6 +28,12 @@ export interface RunFixAgentParams {
   truncatedLog: string;
   envContext: EnvContext;
   callbacks?: AgentCallbacks;
+  /**
+   * Allow read_file / search_text to access sensitive files such as `.env`
+   * (default: `false`). Their output is still redacted before being sent to the
+   * model.
+   */
+  allowSensitive?: boolean;
 }
 
 /** Full outcome of an agent run, including plain-text diagnosis when no command was proposed. */
@@ -31,6 +45,8 @@ export interface FixAgentResult {
    * model's root-cause analysis (if any) so callers can still show it.
    */
   analysis: string | null;
+  /** Runtime statistics for this run (always present for a completed run). */
+  stats?: AgentRunStats;
 }
 
 type RiskLevel = ProposedCommand['riskLevel'];

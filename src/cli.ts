@@ -12,6 +12,7 @@ import {
   renderAnalysis,
   renderProposal,
   renderToolTrace,
+  renderWelcomeBanner,
   type Proposal,
 } from './ui/renderer.js';
 import type { CommandResult } from './types.js';
@@ -85,6 +86,8 @@ async function runInit(): Promise<void> {
     process.exitCode = 1;
     return;
   }
+
+  renderWelcomeBanner(VERSION);
 
   const current = await loadConfig();
   const hasApiKey = current !== null;

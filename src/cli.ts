@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { statSync } from 'node:fs';
+import path from 'node:path';
 import { Command } from 'commander';
 import chalk from 'chalk';
 import prompts from 'prompts';
@@ -6,10 +8,20 @@ import { loadConfig, saveConfig, CONFIG_PATH, DEFAULTS } from './config.js';
 import { collectEnvContext } from './context/collector.js';
 import { truncateLog } from './context/truncator.js';
 import { runFixAgentDetailed, type AgentCallbacks, type FixAgentResult } from './agent/loop.js';
+import {
+  clearFailedCommand,
+  clearFailedCommandEntry,
+  loadLastFailedCommandEntry,
+  saveFailedCommand,
+  type FailedCommandRecord,
+} from './core/history.js';
+import { generateHookScript, SUPPORTED_HOOK_SHELLS } from './core/hooks.js';
 import { runCommand } from './runner.js';
+import { assessRisk } from './tools/sandbox.js';
 import {
   createSpinner,
   renderAnalysis,
+  renderFixTarget,
   renderProposal,
   renderRunStats,
   renderToolTrace,
@@ -328,21 +340,29 @@ async function verifyFix(
   }
 }
 
+/** Diagnose a failed command and, when a fix succeeded on an interactive terminal, verify it. */
+async function handleFailure(
+  commandResult: CommandResult,
+  options: DiagnoseOptions,
+): Promise<void> {
+  const outcome = await diagnose(commandResult, options);
+  // Verify only after a fix command actually ran and succeeded, on a fully
+  // interactive terminal. Piped stdin/stdout never reach this prompt.
+  if (
+    outcome.kind === 'ran' &&
+    outcome.exitCode === 0 &&
+    process.stdin.isTTY === true &&
+    process.stdout.isTTY === true
+  ) {
+    process.exitCode = await verifyFix(commandResult.command, options);
+  }
+}
+
 async function main(cmd: string[], options: DiagnoseOptions): Promise<void> {
   if (cmd.length > 0) {
     const result = await runCommand(joinCommand(cmd));
     if (result.exitCode !== 0) {
-      const outcome = await diagnose(result, options);
-      // Verify only after a fix command actually ran and succeeded, on a fully
-      // interactive terminal. Piped stdin/stdout never reach this prompt.
-      if (
-        outcome.kind === 'ran' &&
-        outcome.exitCode === 0 &&
-        process.stdin.isTTY === true &&
-        process.stdout.isTTY === true
-      ) {
-        process.exitCode = await verifyFix(result.command, options);
-      }
+      await handleFailure(result, options);
     }
     return;
   }
@@ -377,6 +397,164 @@ async function main(cmd: string[], options: DiagnoseOptions): Promise<void> {
   );
 }
 
+/** Print the generated hook script for `ep hook <shell>` with no extra chrome. */
+function runHook(shell: string): void {
+  try {
+    const script = generateHookScript(shell);
+    process.stdout.write(script.endsWith('\n') ? script : `${script}\n`);
+  } catch {
+    console.error(chalk.red(`不支持的 Shell: ${shell}`));
+    console.error(`支持的 Shell: ${SUPPORTED_HOOK_SHELLS.join(', ')}`);
+    process.exitCode = 1;
+  }
+}
+
+interface RecordCommandOptions {
+  exitCode?: string;
+  cwd?: string;
+  cmd?: string;
+  cmdB64?: string;
+  shell?: string;
+  clear?: boolean;
+}
+
+/** Internal hook callback: persist or clear the current session's failure record. */
+function runRecord(options: RecordCommandOptions): void {
+  try {
+    if (options.clear === true) {
+      clearFailedCommand();
+      return;
+    }
+
+    const exitCode = Number(options.exitCode);
+    if (!Number.isInteger(exitCode)) return;
+
+    let command = '';
+    if (typeof options.cmdB64 === 'string' && options.cmdB64.length > 0) {
+      command = Buffer.from(options.cmdB64, 'base64').toString('utf8');
+    } else if (typeof options.cmd === 'string') {
+      command = options.cmd;
+    }
+    if (command.trim().length === 0) return;
+
+    const cwd =
+      typeof options.cwd === 'string' && options.cwd.trim().length > 0
+        ? options.cwd
+        : process.cwd();
+    const record: FailedCommandRecord = {
+      command,
+      exitCode,
+      cwd,
+      timestamp: Date.now(),
+    };
+    if (typeof options.shell === 'string' && options.shell.trim().length > 0) {
+      record.shell = options.shell.trim();
+    }
+    saveFailedCommand(record);
+  } catch {
+    // Never let an internal hook failure print into the user's shell prompt.
+  }
+}
+
+interface FixOptions {
+  allowSensitive?: boolean;
+  yes?: boolean;
+}
+
+function isExistingDirectory(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function sameDirectory(left: string, right: string): boolean {
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function printNoFailedRecord(): void {
+  const hookShell = process.env.SHELL?.includes('zsh') ? 'zsh' : 'bash';
+  const hookLine =
+    process.platform === 'win32'
+      ? 'Invoke-Expression (& ep hook pwsh)'
+      : `eval "$(ep hook ${hookShell})"`;
+  console.error(chalk.yellow('未找到最近的失败命令记录。'));
+  console.error(chalk.yellow('请在终端中执行以下一行命令启用 Shell 钩子，然后重新运行失败的命令：'));
+  console.error(chalk.cyan(`  ${hookLine}`));
+}
+
+/** Recall the last failed command, re-run it after confirmation, then diagnose. */
+async function runFix(options: FixOptions = {}): Promise<void> {
+  const entry = loadLastFailedCommandEntry();
+  if (!entry) {
+    printNoFailedRecord();
+    process.exitCode = 1;
+    return;
+  }
+
+  const record = entry.record;
+  const risk = assessRisk(record.command);
+
+  const currentCwd = process.cwd();
+  const recordCwd = record.cwd;
+  const recordCwdExists = isExistingDirectory(recordCwd);
+  if (!sameDirectory(currentCwd, recordCwd)) {
+    console.log(chalk.gray(`当前目录：${currentCwd}`));
+    console.log(chalk.gray(`原执行目录：${recordCwd}${recordCwdExists ? '' : '（已不存在）'}`));
+    if (recordCwdExists) {
+      console.log(chalk.yellow(`当前目录与失败命令执行目录不同，将在原目录复现：${recordCwd}`));
+      try {
+        process.chdir(recordCwd);
+      } catch {
+        console.log(chalk.yellow(`无法切换到原目录，将在当前目录复现：${currentCwd}`));
+      }
+    } else {
+      console.log(chalk.yellow(`原执行目录已不存在，将在当前目录复现：${currentCwd}`));
+    }
+  }
+
+  renderFixTarget(record, risk);
+
+  if (options.yes !== true) {
+    if (process.stdin.isTTY !== true) {
+      console.error(chalk.yellow('当前终端不支持交互确认，未重新运行命令。'));
+      console.error(chalk.gray('请在交互式终端中运行，或追加 --yes 直接复现该命令。'));
+      process.exitCode = 1;
+      return;
+    }
+
+    const { confirmed } = await prompts(
+      {
+        type: 'confirm',
+        name: 'confirmed',
+        message: '是否重新运行上述命令以捕获完整报错并开始排错？',
+        initial: risk.riskLevel !== 'high',
+      },
+      { onCancel: () => false },
+    );
+    if (confirmed !== true) {
+      console.log(chalk.gray('已取消。'));
+      return;
+    }
+  }
+
+  const reproduced = await runCommand(record.command);
+  if (reproduced.exitCode === 0) {
+    console.log(chalk.green('命令本次复现已成功，无需修复。'));
+    clearFailedCommandEntry(entry);
+    process.exitCode = 0;
+    return;
+  }
+
+  await handleFailure(reproduced, { allowSensitive: options.allowSensitive === true });
+  if (process.exitCode === 0) {
+    clearFailedCommandEntry(entry);
+  }
+}
+
 const program = new Command()
   .name('ep')
   .description('An AI-powered CLI debugging agent that captures terminal errors and proposes safe fixes.')
@@ -388,12 +566,54 @@ const program = new Command()
 
 program.command('init').description('交互式配置 API Key、Base URL、模型与最大步数').action(runInit);
 
+program
+  .command('hook <shell>')
+  .description('输出指定 Shell 的钩子初始化脚本（pwsh / powershell / bash / zsh）')
+  .action(runHook);
+
+program
+  .command('fix')
+  .description('回溯并重新执行最近一次失败的命令，进入排错流程')
+  .option('--allow-sensitive', '允许 Agent 读取 .env、密钥等敏感文件（外发仍会自动脱敏）')
+  .option('-y, --yes', '跳过复现确认，直接重新运行失败命令')
+  .action(async (options: FixOptions, command: Command) => {
+    const globals = command.optsWithGlobals() as { allowSensitive?: boolean };
+    await runFix({
+      allowSensitive: options.allowSensitive === true || globals.allowSensitive === true,
+      yes: options.yes === true,
+    });
+  });
+
+program
+  .command('__record', { hidden: true })
+  .description('（内部命令）记录失败命令')
+  .option('--exit-code <n>', '命令退出码')
+  .option('--cwd <dir>', '命令执行目录')
+  .option('--cmd <str>', '失败命令文本')
+  .option('--cmd-b64 <str>', 'Base64 编码的失败命令文本')
+  .option('--shell <name>', 'Shell 名称')
+  .option('--clear', '清除当前会话的失败记录')
+  .action(runRecord);
+
 program.arguments('[cmd...]').action((cmd: string[], options: { allowSensitive?: boolean }) =>
   main(cmd, { allowSensitive: options.allowSensitive === true }),
 );
 
 // With pass-through options, `--version` would be wrapped as a command; intercept it here.
-if (process.argv[2] === '--version' || process.argv[2] === '-v') {
+// A leading `--` (optionally after `--allow-sensitive`) forces wrapped-command mode,
+// so `ep -- fix` / `ep -- hook` never reach the subcommands above.
+const rawArgs = process.argv.slice(2);
+const separatorIndex = rawArgs.indexOf('--');
+const leadingArgs = separatorIndex === -1 ? null : rawArgs.slice(0, separatorIndex);
+if (
+  separatorIndex !== -1 &&
+  leadingArgs !== null &&
+  leadingArgs.every((token) => token === '--allow-sensitive')
+) {
+  await main(rawArgs.slice(separatorIndex + 1), {
+    allowSensitive: leadingArgs.includes('--allow-sensitive'),
+  });
+} else if (process.argv[2] === '--version' || process.argv[2] === '-v') {
   console.log(VERSION);
 } else {
   await program.parseAsync();

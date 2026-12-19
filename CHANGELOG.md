@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0] — Unreleased
+## [0.2.0] - 2026-12-19
 
 ### Added
 
@@ -27,17 +27,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed verification can be followed by at most one more re-diagnosis.
 - **Run statistics footer.** Every diagnosis ends with `N 步 · N tokens · Ns`, plus a redaction
   count when something was masked.
+- **Shell hook (`ep hook <shell>`).** PowerShell (`pwsh` / `powershell`), Bash and Zsh hook
+  initializers with idempotent load guards. A successful command only removes the current session's
+  failure file inside the shell (no `node` / `ep` startup); a failed command is Base64-encoded and
+  recorded silently through the internal `ep __record` command. Each terminal gets an isolated
+  session (`pwsh-$PID`, `bash-$$`, `zsh-$$`) under `~/.errpilot/sessions/`, with existing prompts,
+  `PROMPT_COMMAND` and `preexec` / `precmd` hooks preserved. See
+  [docs/shell-hook.md](./docs/shell-hook.md).
+- **`ep fix [--allow-sensitive] [--yes]`.** Recalls the latest failed command for the current
+  terminal (falling back to the most recent session record within 30 minutes), displays the
+  original exit code and locally assessed risk, confirms before re-running (high-risk defaults to
+  No; non-TTY requires `--yes`), and enters the normal diagnosis, run-stats, fix execution and
+  verification loop. A reproduction that now succeeds clears the record and exits `0`.
+- **Shell hook guide.** `docs/shell-hook.md` documents one-line setup, zero-overhead success,
+  per-terminal session isolation and Oh My Posh / Starship prompt compatibility.
 - **Offline eval benchmark (`evals/`).** Eight self-contained failing projects are copied into a
   temp directory, diagnosed through the real agent loop and scored on the fix and on the safety
   guarantees. `--mock` needs no API key or network; `--live` compares real models on the same
-  fixtures.
+  fixtures. Run them with `npm run eval:mock` or `npm run eval:live -- --model <model>`.
 - **Release workflow.** `.github/workflows/release.yml` runs the full check chain on `v*` tags and
   publishes to npm when `NPM_TOKEN` is configured. See [docs/releasing.md](./docs/releasing.md).
 
 ### Changed
 
 - The `↳` tool trace now covers `search_text` (`已搜索 "…" (path)`).
-- The README covers the privacy model, the verify loop, run statistics and the eval suite.
+- The agent system prompt prioritizes `propose_command` for one-line safe fixes, limits plain-text
+  replies to cases that cannot be fixed by a single safe command, and tells the model not to append
+  `&& <original command>` or `cd /d <cwd>` (errpilot already offers the verify loop in the current
+  working directory).
+- The README covers the privacy model, the verify loop, run statistics, the shell hook / `ep fix`
+  workflow and the eval suite.
 
 ### Security
 
@@ -47,12 +66,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   short names, and is re-applied to the symlink-resolved path.
 - The agent's prompt forbids trying to reverse redaction placeholders or to read a refused file by
   splitting strings, encoding, or renaming the path.
+- Shell hook commands are transferred as Base64 and session ids are sanitized to `[A-Za-z0-9_-]`
+  before becoming filenames, preventing quoting injection and path traversal.
 
 ### Tests
 
-- Unit tests grew from 98 to 281, adding coverage for the redactor, `search_text`, sensitive file
-  refusal, the stats footer and the `--allow-sensitive` flag.
-- `tests/evals.test.ts` validates the case definitions and runs the full mock eval suite.
+- Unit tests grew from 98 to 326 across 39 test suites, adding coverage for the redactor,
+  `search_text`, sensitive-file refusal, the stats footer, `--allow-sensitive`, the shell hook
+  history store, hook generators, `ep hook` / `ep fix` and the eval suite.
+- `tests/evals.test.ts` is included in `npm test` and validates the case definitions and runs the
+  full mock eval suite.
 
 ## [0.1.0] — 2026-12-18
 

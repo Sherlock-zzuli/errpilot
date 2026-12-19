@@ -34,7 +34,7 @@ import {
 } from './ui/renderer.js';
 import type { CommandResult } from './types.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 /** Answers collected by `ep init` that have not passed validation yet. */
 type InitAnswers = {

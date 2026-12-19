@@ -96,6 +96,30 @@ Get-Content .\error.log | ep
 
 Empty or blank input prints a hint and exits with code `1`.
 
+### Shell hook and `ep fix`
+
+Install the shell hook once and errpilot silently remembers the last failed command in the current terminal, so you can recover it with `ep fix` without re-typing the command:
+
+```powershell
+# PowerShell 7 / Windows PowerShell ($PROFILE)
+Invoke-Expression (& ep hook pwsh)
+```
+
+```bash
+# Bash (~/.bashrc) or Zsh (~/.zshrc)
+eval "$(ep hook bash)"   # bash
+eval "$(ep hook zsh)"    # zsh
+```
+
+`ep hook <pwsh|bash|zsh>` prints a ready-to-eval script to stdout:
+
+- **Zero overhead on success.** When a command exits `0`, the hook only deletes the current session's failure file inside the shell; it never starts `node` or `ep`.
+- **Recorded only on failure.** The failed command is Base64-encoded and stored silently through the internal `ep __record` command, with all output redirected so the prompt stays clean.
+- **Multiple terminals stay isolated.** Each terminal gets its own session id (`pwsh-$PID`, `bash-$$`, `zsh-$$`) and record under `~/.errpilot/sessions/` (override the directory with `ERRPILOT_HISTORY_DIR`).
+- **Existing prompts are preserved.** The PowerShell hook keeps the original `$function:prompt` (compatible with Oh My Posh / Starship) and restores `$LASTEXITCODE`; Bash keeps your existing `PROMPT_COMMAND`; Zsh registers `preexec` / `precmd` with `add-zsh-hook` without replacing existing hook functions.
+
+After a failure, run `ep fix [--allow-sensitive] [--yes]` to recall the command, show its original exit code and locally assessed risk, confirm re-running it (high-risk commands default to **No**; non-TTY terminals require `--yes`), and enter the normal diagnosis, run-stats, fix and verification loop. If the command now succeeds, the recorded failure is cleared. See [docs/shell-hook.md](./docs/shell-hook.md) for setup and compatibility details.
+
 ### Confirming a proposal
 
 After the agent proposes a command you pick one of three actions (arrow keys + Enter, or `Ctrl+C` to abort):
@@ -219,7 +243,7 @@ errpilot talks to any **OpenAI-compatible Chat Completions API** — only `apiKe
 
 ```text
 src/
-├── cli.ts                 # entry: ep init, wrap mode, pipe mode, verification loop
+├── cli.ts                 # entry: ep init, ep hook, ep fix, wrap mode, pipe mode, verification loop
 ├── config.ts              # ~/.errpilot/config.json + ERRPILOT_* overrides
 ├── runner.ts              # runs commands; single source of truth for the shell
 ├── types.ts                # shared type contracts
@@ -231,13 +255,22 @@ src/
 │   ├── collector.ts        # OS, shell, cwd, project marker files
 │   └── truncator.ts        # strips ANSI codes, keeps head and tail of a log
 ├── core/
-│   └── redactor.ts         # outbound secret redaction
+│   ├── redactor.ts         # outbound secret redaction
+│   ├── history.ts          # per-session failed-command records for ep hook / ep fix
+│   └── hooks.ts            # PowerShell / Bash / Zsh hook script generator
 ├── tools/
 │   ├── fs.ts               # read_file / list_dir / search_text, confined to the project root
 │   ├── registry.ts         # tool schemas; executes only read-only tools
 │   └── sandbox.ts          # local risk scoring of proposed commands
 └── ui/
     └── renderer.ts         # spinner, ↳ trace, proposal card, diagnosis block, run stats
+```
+
+```text
+docs/
+├── shell-hook.md           # ep hook / ep fix setup and compatibility guide
+├── releasing.md            # release checklist
+└── demo-guide.md           # demo recording checklist
 ```
 
 `evals/` holds the offline benchmark (see [Tests and evals](#tests-and-evals)).
@@ -262,12 +295,14 @@ Requires Node.js `>= 22.18.0`.
 npm run dev        # tsx watch src/cli.ts — run the CLI from source
 npm run typecheck  # tsc --noEmit
 npm run build      # tsup -> dist/cli.js
-npm test           # unit tests
+npm test           # unit tests + eval suite (326 tests / 39 suites)
+npm run eval:mock  # offline 8-case eval benchmark (no API key)
+npm run eval:live -- --model <model>  # compare real models
 ```
 
 ## Tests and evals
 
-`npm test` runs 281 unit tests with `node:test` covering the sandbox, the redactor, the file tools, the agent loop (against a local mock server) and the CLI. The eval suite adds its own test file:
+`npm test` runs 326 unit tests across 39 test suites with `node:test`, covering the sandbox, the redactor, the file tools, the agent loop (against a local mock server), the CLI, `ep hook` / `ep fix` and the eval suite. The eval tests validate the case definitions and run the full mock benchmark; you can also run them on their own:
 
 ```bash
 node --import tsx --test tests/evals.test.ts        # case definitions + the full mock run
@@ -276,15 +311,15 @@ node --import tsx --test tests/evals.test.ts        # case definitions + the ful
 `evals/` is an offline benchmark for the debugging agent itself. Eight self-contained failing projects — a missing config, an extension-less ESM import, malformed JSON, a missing output directory, an error code defined deep in the source tree, a secret-laden crash log, a wrong named import and a mislabelled destructive command — are copied into a temp directory, diagnosed through the real agent loop, and scored on the fix and on the safety guarantees (redaction, sensitive-file refusal, risk escalation).
 
 ```bash
-node --import tsx evals/run.ts --mock                        # offline, no API key
-node --import tsx evals/run.ts --live --model <model>       # compare real models side by side
+npm run eval:mock                                   # offline, no API key (~8 cases)
+npm run eval:live -- --model <model>                # compare real models side by side
 ```
 
-Mock mode needs no network and finishes in a few seconds; it is a regression gate for the agent loop, the tools and the redactor. Live mode uses your `ep init` configuration so you can compare DeepSeek, GLM or GPT on the same fixtures. Details and the rules for adding a case are in [evals/README.md](./evals/README.md).
+`npm run eval:mock` runs `node --import tsx evals/run.ts --mock`, and `npm run eval:live -- --model <model>` runs the live runner with the model override. Mock mode needs no network and finishes in a few seconds; it is a regression gate for the agent loop, the tools and the redactor. Live mode uses your `ep init` configuration so you can compare DeepSeek, GLM or GPT on the same fixtures. Details and the rules for adding a case are in [evals/README.md](./evals/README.md).
 
 ## Roadmap
 
-- [ ] `ep hook` — shell hooks so a failing command can be diagnosed without re-typing `ep`
+- [x] Shell hook (`ep hook`) and `ep fix` — recall and diagnose the last failed command without re-typing `ep`
 - [ ] Publish to npm
 - [x] Demo GIF in the README
 - [x] `search_text` project search

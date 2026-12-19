@@ -96,6 +96,30 @@ Get-Content .\error.log | ep
 
 输入为空或仅含空白时，errpilot 会给出提示并以 `1` 退出。
 
+### Shell 钩子与 `ep fix` 事后排错
+
+在 Shell 配置中接入一次钩子，errpilot 会静默记录当前终端最近一次失败的命令；之后直接运行 `ep fix` 即可回溯复现并进入排错流程，无需重新输入原命令：
+
+```powershell
+# PowerShell 7 / Windows PowerShell（$PROFILE）
+Invoke-Expression (& ep hook pwsh)
+```
+
+```bash
+# Bash（~/.bashrc）或 Zsh（~/.zshrc）
+eval "$(ep hook bash)"   # bash
+eval "$(ep hook zsh)"    # zsh
+```
+
+`ep hook <pwsh|bash|zsh>` 会向 stdout 输出可直接 `Invoke-Expression` / `eval` 的脚本：
+
+- **成功零开销**：命令退出码为 `0` 时，钩子只在 Shell 内删除当前会话的失败记录文件，绝不启动 `node` 或 `ep`。
+- **仅失败时静默记录**：失败命令经 Base64 编码后通过内部 `ep __record` 命令写入，所有输出均被重定向，不污染提示符。
+- **多终端隔离**：每个终端拥有独立的会话 ID（`pwsh-$PID`、`bash-$$`、`zsh-$$`）以及 `~/.errpilot/sessions/` 下对应的会话文件（可用 `ERRPILOT_HISTORY_DIR` 覆盖目录）。
+- **不破坏现有提示符**：PowerShell 会保存并继续调用原 `$function:prompt`（兼容 Oh My Posh / Starship）并恢复 `$LASTEXITCODE`；Bash 保留原有 `PROMPT_COMMAND`；Zsh 通过 `add-zsh-hook` 注册 `preexec` / `precmd`，不覆盖已有钩子函数。
+
+命令失败后运行 `ep fix [--allow-sensitive] [--yes]` 即可回溯命令、查看原退出码与本地风险等级，确认后重新运行（高危命令默认选「否」，非交互终端需显式传 `--yes`），复现成功会清理记录并退出；仍然失败则无缝进入现有的诊断、运行统计、修复执行与复验闭环。完整接入与兼容性说明见 [docs/shell-hook.md](./docs/shell-hook.md)。
+
 ### 确认修复方案
 
 Agent 提出方案后，你可以在三个操作中选择（方向键 + 回车，`Ctrl+C` 中止）：
@@ -219,7 +243,7 @@ errpilot 只配置 `apiKey` 和 `baseUrl`，可对接任何**兼容 OpenAI Chat 
 
 ```text
 src/
-├── cli.ts                 # 入口：ep init、包装模式、管道模式、复验闭环
+├── cli.ts                 # 入口：ep init、ep hook、ep fix、包装模式、管道模式、复验闭环
 ├── config.ts              # ~/.errpilot/config.json 与 ERRPILOT_* 覆盖
 ├── runner.ts              # 执行命令；执行 Shell 的唯一来源
 ├── types.ts               # 共享类型契约
@@ -231,13 +255,22 @@ src/
 │   ├── collector.ts       # 操作系统、Shell、工作目录、项目特征文件
 │   └── truncator.ts       # 去除 ANSI 控制符，保留日志首尾
 ├── core/
-│   └── redactor.ts        # 外发内容脱敏
+│   ├── redactor.ts        # 外发内容脱敏
+│   ├── history.ts         # ep hook / ep fix 的多终端失败命令记录
+│   └── hooks.ts           # PowerShell / Bash / Zsh 钩子脚本生成器
 ├── tools/
 │   ├── fs.ts              # read_file / list_dir / search_text，限制在项目根目录内
 │   ├── registry.ts        # 工具 schema；只执行只读工具
 │   └── sandbox.ts         # 对修复命令做本地风险评分
 └── ui/
     └── renderer.ts        # spinner、↳ 轨迹、方案卡片、诊断分析、运行统计
+```
+
+```text
+docs/
+├── shell-hook.md          # ep hook / ep fix 接入与兼容性指南
+├── releasing.md           # 发版检查清单
+└── demo-guide.md          # 演示录制清单
 ```
 
 `evals/` 是离线评测基准，见[测试与评测](#测试与评测)。
@@ -262,12 +295,14 @@ src/
 npm run dev        # tsx watch src/cli.ts —— 直接从源码运行 CLI
 npm run typecheck  # tsc --noEmit
 npm run build      # tsup -> dist/cli.js
-npm test           # 单元测试
+npm test           # 单元测试 + 评测套件（326 条测试 / 39 个测试套件）
+npm run eval:mock  # 离线 8 场景评测基准（无需 API Key）
+npm run eval:live -- --model <model>  # 横向对比真实模型
 ```
 
 ## 测试与评测
 
-`npm test` 使用 `node:test` 运行 281 条单元测试，覆盖沙箱、脱敏器、文件工具、Agent 循环（对接本地 Mock 服务）和 CLI。评测套件另有一个测试文件：
+`npm test` 使用 `node:test` 运行 326 条单元测试（39 个测试套件），覆盖沙箱、脱敏器、文件工具、Agent 循环（对接本地 Mock 服务）、CLI、`ep hook` / `ep fix` 以及评测套件。评测测试会校验用例定义并跑完完整的 Mock 评测；也可以单独运行评测套件：
 
 ```bash
 node --import tsx --test tests/evals.test.ts        # 用例定义 + 完整的 Mock 评测
@@ -276,15 +311,15 @@ node --import tsx --test tests/evals.test.ts        # 用例定义 + 完整的 M
 `evals/` 是针对排错 Agent 本身的离线评测基准。8 个自包含的故障项目 —— 配置文件缺失、ESM 导入漏写扩展名、JSON 尾逗号、输出目录不存在、错误码定义藏在源码深层、含模拟密钥的崩溃日志、错误的具名导入，以及被错误标记为低风险的危险命令 —— 会被复制到临时目录中，通过真实的 Agent 循环排错，并对修复效果和安全保障（脱敏、敏感文件拦截、风险升级）进行评分。
 
 ```bash
-node --import tsx evals/run.ts --mock                        # 离线，无需 API Key
-node --import tsx evals/run.ts --live --model <model>       # 横向对比真实模型
+npm run eval:mock                                   # 离线，无需 API Key（8 个用例）
+npm run eval:live -- --model <model>                # 横向对比真实模型
 ```
 
-Mock 模式不依赖网络，几秒钟即可完成，可用作 Agent 循环、工具与脱敏器的回归门禁。Live 模式使用你 `ep init` 的配置，便于在同一组用例上对比 DeepSeek、GLM 或 GPT。更多细节和新增用例的规则见 [evals/README.md](./evals/README.md)。
+`npm run eval:mock` 等价于 `node --import tsx evals/run.ts --mock`；`npm run eval:live -- --model <model>` 会将模型参数传给 Live 运行器。Mock 模式不依赖网络，几秒钟即可完成，可用作 Agent 循环、工具与脱敏器的回归门禁。Live 模式使用你 `ep init` 的配置，便于在同一组用例上对比 DeepSeek、GLM 或 GPT。更多细节和新增用例的规则见 [evals/README.md](./evals/README.md)。
 
 ## 路线图
 
-- [ ] `ep hook` —— Shell 钩子，命令失败后无需重新输入 `ep` 即可排错
+- [x] Shell 钩子（`ep hook`）与 `ep fix` —— 命令失败后无需重新输入 `ep` 即可回溯复现并排错
 - [ ] 发布到 npm
 - [x] README 中加入演示 GIF
 - [x] `search_text` 项目搜索

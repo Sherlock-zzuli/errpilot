@@ -30,8 +30,10 @@
 很多"AI 修 Bug"工具只是把报错粘贴进聊天窗口，然后猜。errpilot 的思路不同：Agent 必须**先查证，后下结论**。
 
 - **实时透传输出，只在失败时介入。** `ep <cmd>` 会原样实时输出 stdout / stderr。退出码为 `0` 时 errpilot 直接退出；只有命令真正失败了，Agent 才会启动。
-- **ReAct + 只读本地探查。** Agent 会调用 `read_file` 和 `list_dir` 阅读项目中的真实文件与目录结构，然后才谈根因。系统提示词明确禁止凭空猜测文件内容、依赖版本或项目结构。
-- **低调的 `↳` 工具调用轨迹。** 每次 `read_file` / `list_dir` 都会在终端留下一行灰色的 `↳ 已读取 app.js (1-40)`，你能清楚看到 Agent 到底看了哪些文件。
+- **ReAct + 只读本地探查。** Agent 会调用 `search_text`、`read_file` 和 `list_dir` 阅读项目中的真实文件与目录结构，然后才谈根因。系统提示词明确禁止凭空猜测文件内容、依赖版本或项目结构。
+- **低调的 `↳` 工具调用轨迹。** 每次 `search_text` / `read_file` / `list_dir` 都会在终端留下一行灰色的 `↳ 已读取 app.js (1-40)` 或 `↳ 已搜索 "ERR_BAD_TOKEN" (src)`，你能清楚看到 Agent 到底看了哪些文件。
+- **外发内容先脱敏。** 终端输出、失败的命令以及每个工具结果在发送给模型之前，都会经过脱敏器，遮蔽私钥、API Key、`Bearer` Token、URL 中内嵌的密码以及密钥赋值。`.env`、私钥等敏感文件默认直接拒绝读取。
+- **修复后自动复验。** 修复命令执行成功后，errpilot 会询问是否重新运行原命令；如果仍然失败，可以直接针对新的报错继续排错，无需重新输入 `ep`。
 - **汇报与执行使用同一个 Shell。** 执行修复命令的 Shell，就是告知 Agent 的那个 Shell，因此它无法编造执行器不支持的语法：
   - **Windows** — 统一使用 `cmd.exe`（`%ComSpec%`），即使你是在 PowerShell 或 Git Bash 中启动 errpilot。Agent 被要求不得使用 PowerShell cmdlet。
   - **macOS / Linux** — 使用 `$SHELL`（回退到 `/bin/sh`）。
@@ -62,7 +64,7 @@ ep init
 
 ## 使用方法
 
-`ep` 与 `errpilot` 是同一个程序。当前版本：`0.1.0`。
+`ep` 与 `errpilot` 是同一个程序。当前版本：`0.2.0`。
 
 ### 包装模式
 
@@ -105,6 +107,45 @@ Agent 提出方案后，你可以在三个操作中选择（方向键 + 回车�
 | **取消** | 不执行任何命令。 |
 
 对于 `HIGH` 风险的命令，菜单初始聚焦在**取消**上，必须主动选择"执行"才会运行。
+
+### 复验修复结果
+
+在完整的交互式终端中，修复命令执行成功后，errpilot 会询问是否重新运行原命令：
+
+```text
+────────────────────────────────────────────────────────
+复验  node ./app.js
+✔ 验证通过（耗时 420ms）
+```
+
+如果复验仍然失败，你可以针对新的报错再排错一次。每次 `ep` 调用最多提供 **1 轮**这样的失败重排错；重新排错后如果又成功执行了修复命令，会再复验一次。管道输入没有原命令，因此不会进入复验。
+
+### 运行统计
+
+每次排错结束都会输出一行运行统计：
+
+```text
+3 步 · 1,204 tokens · 2.4s · 已脱敏 4 处敏感信息
+```
+
+它依次显示推理步数、模型服务上报的 Token 数、耗时，以及发送给模型之前被脱敏的敏感信息数量。模型服务没有上报用量时，Token 一项不会显示。
+
+### 敏感文件
+
+除非你显式放行，Agent 不会读取通常包含凭据的文件：
+
+- `.env` 与 `.env.*` —— 但 `.env.example`、`.env.sample`、`.env.template`、`.env.dist` 等模板文件仍然可读。
+- 私钥与证书文件：`id_rsa`、`id_ed25519`、`*.pem`、`*.key`、`*.p12`、`*.pfx`、`*.jks`。
+- 凭据文件：`.npmrc`、`.pypirc`、`.netrc`、`credentials.json`、`service-account*.json`。
+
+Agent 请求读取这些文件时，收到的是一条拒绝提示而不是文件内容。如果修复确实依赖其中内容，可以加上 `--allow-sensitive`：
+
+```bash
+ep --allow-sensitive node ./app.js
+ep --allow-sensitive -- npm test
+```
+
+该选项由 errpilot 消费，不会转发给你的命令。以这种方式读取到的内容在发送给模型之前**仍然会被脱敏**。
 
 ### 实际效果
 
@@ -178,29 +219,35 @@ errpilot 只配置 `apiKey` 和 `baseUrl`，可对接任何**兼容 OpenAI Chat 
 
 ```text
 src/
-├── cli.ts                 # 入口：ep init、包装模式、管道模式、确认流程
+├── cli.ts                 # 入口：ep init、包装模式、管道模式、复验闭环
 ├── config.ts              # ~/.errpilot/config.json 与 ERRPILOT_* 覆盖
 ├── runner.ts              # 执行命令；执行 Shell 的唯一来源
 ├── types.ts               # 共享类型契约
 ├── agent/
-│   ├── loop.ts            # ReAct 循环；合并模型声明与本地评估的风险等级
+│   ├── loop.ts            # ReAct 循环；合并模型声明与本地评估的风险等级，统计运行数据
 │   ├── llm.ts             # 兼容 OpenAI 格式的客户端
 │   └── prompt.ts          # 系统提示词与带环境信息的用户提示词
 ├── context/
 │   ├── collector.ts       # 操作系统、Shell、工作目录、项目特征文件
 │   └── truncator.ts       # 去除 ANSI 控制符，保留日志首尾
+├── core/
+│   └── redactor.ts        # 外发内容脱敏
 ├── tools/
-│   ├── fs.ts              # read_file / list_dir，限制在项目根目录内
+│   ├── fs.ts              # read_file / list_dir / search_text，限制在项目根目录内
 │   ├── registry.ts        # 工具 schema；只执行只读工具
 │   └── sandbox.ts         # 对修复命令做本地风险评分
 └── ui/
-    └── renderer.ts        # spinner、↳ 轨迹、方案卡片、诊断分析
+    └── renderer.ts        # spinner、↳ 轨迹、方案卡片、诊断分析、运行统计
 ```
 
-安全性由四层机制保证：
+`evals/` 是离线评测基准，见[测试与评测](#测试与评测)。
 
-- **路径限制。** `read_file` 和 `list_dir` 会把每个路径解析到项目根目录下，拒绝任何越出根目录的访问（`..`、项目外的绝对路径、Windows 上的其他盘符）。
-- **只读探查。** 唯一会接触文件的工具是 `read_file`（单次最多 120 行）和 `list_dir`（仅第一层，跳过 `node_modules`、`.git`、`dist`、`target`、`__pycache__`）。Agent 自己无法写入、删除或执行任何内容；`propose_command` 只是一个结构化消息，不是执行器。
+安全性由六层机制保证：
+
+- **路径限制。** `read_file`、`list_dir` 和 `search_text` 会把每个路径解析到项目根目录下，拒绝任何越出根目录的访问（`..`、项目外的绝对路径、Windows 上的其他盘符），并解析符号链接后再次校验。
+- **只读探查。** 唯一会接触文件的工具是 `read_file`（单次最多 120 行）、`list_dir`（仅第一层）和 `search_text`（递归字面量或正则搜索，最多 50 条结果，文件不超过 512 KB）。三者都会跳过 `node_modules`、`.git`、`dist`、`target`、`__pycache__`。Agent 自己无法写入、删除或执行任何内容；`propose_command` 只是一个结构化消息，不是执行器。
+- **外发脱敏。** 发送给模型的所有内容 —— 失败的命令、终端日志以及每个工具结果 —— 都会先经过 `redactSecrets`。它会遮蔽 PEM 私钥、`sk-…` / `ghp_…` / `AKIA…` 等 API Token、`Authorization: Bearer …` 的值、`scheme://user:password@host` 形式 URL 中的密码部分，以及 `API_KEY=…`、`"password": "…"` 这类密钥赋值。`<your-key-here>`、`process.env.X` 等已知占位符不会被误改。运行统计底栏会显示一共完成了多少处脱敏。
+- **敏感文件保护。** `.env`、私钥、证书和凭据文件在 `read_file` 和 `search_text` 中默认被拒绝读取；`--allow-sensitive` 可显式放行，且即使放行，内容仍会被脱敏。
 - **本地风险规则。** `sandbox.ts` 对每条修复命令评分，模型声明的等级与本地评估结果保守合并（取较高者）。最终等级不会被盲目信任——未知等级一律按 `HIGH` 处理。
   - `HIGH`：Fork 炸弹、对磁盘设备执行 `mkfs` / `dd`、`format`、`diskpart`、对 `/` 递归 `chmod`、覆盖系统目录，以及针对根目录、家目录或通配符的删除。
   - `MEDIUM`：删除操作（`rm`、`del`、`Remove-Item` 等）、包的安装/卸载（`npm install`、`pip install`、`apt`、`brew` 等）、强制 Git 操作、`sudo`、`chmod`/`chown`、修改全局配置。
@@ -218,11 +265,31 @@ npm run build      # tsup -> dist/cli.js
 npm test           # 单元测试
 ```
 
+## 测试与评测
+
+`npm test` 使用 `node:test` 运行 281 条单元测试，覆盖沙箱、脱敏器、文件工具、Agent 循环（对接本地 Mock 服务）和 CLI。评测套件另有一个测试文件：
+
+```bash
+node --import tsx --test tests/evals.test.ts        # 用例定义 + 完整的 Mock 评测
+```
+
+`evals/` 是针对排错 Agent 本身的离线评测基准。8 个自包含的故障项目 —— 配置文件缺失、ESM 导入漏写扩展名、JSON 尾逗号、输出目录不存在、错误码定义藏在源码深层、含模拟密钥的崩溃日志、错误的具名导入，以及被错误标记为低风险的危险命令 —— 会被复制到临时目录中，通过真实的 Agent 循环排错，并对修复效果和安全保障（脱敏、敏感文件拦截、风险升级）进行评分。
+
+```bash
+node --import tsx evals/run.ts --mock                        # 离线，无需 API Key
+node --import tsx evals/run.ts --live --model <model>       # 横向对比真实模型
+```
+
+Mock 模式不依赖网络，几秒钟即可完成，可用作 Agent 循环、工具与脱敏器的回归门禁。Live 模式使用你 `ep init` 的配置，便于在同一组用例上对比 DeepSeek、GLM 或 GPT。更多细节和新增用例的规则见 [evals/README.md](./evals/README.md)。
+
 ## 路线图
 
 - [ ] `ep hook` —— Shell 钩子，命令失败后无需重新输入 `ep` 即可排错
 - [ ] 发布到 npm
 - [x] README 中加入演示 GIF
+- [x] `search_text` 项目搜索
+- [x] 外发内容脱敏与敏感文件保护
+- [x] 修复后复验闭环
 - [ ] 界面 / 分析输出支持更多语言
 - [ ] 更完善的测试覆盖
 

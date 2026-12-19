@@ -30,8 +30,10 @@
 Most "AI fix" tools paste your error into a chat window and guess. errpilot is built around a different idea: the agent must **verify before it concludes**.
 
 - **Passes output through in real time, and only wakes up on failure.** `ep <cmd>` streams stdout/stderr exactly as the command would print them. If the exit code is `0`, errpilot exits straight away. The agent only starts when the command actually failed.
-- **ReAct with read-only local investigation.** The agent calls `read_file` and `list_dir` to read the real files and directory structure in your project before it says a word about the cause. The system prompt forbids guessing file contents, dependency versions or project layout.
-- **A low-key `↳` trace of every tool call.** Each `read_file` / `list_dir` call leaves a grey `↳ 已读取 app.js (1-40)` line in your terminal, so you can see exactly which files the agent looked at.
+- **ReAct with read-only local investigation.** The agent calls `search_text`, `read_file` and `list_dir` to read the real files and directory structure in your project before it says a word about the cause. The system prompt forbids guessing file contents, dependency versions or project layout.
+- **A low-key `↳` trace of every tool call.** Each `search_text` / `read_file` / `list_dir` call leaves a grey `↳ 已读取 app.js (1-40)` or `↳ 已搜索 "ERR_BAD_TOKEN" (src)` line in your terminal, so you can see exactly which files the agent looked at.
+- **Secrets are redacted before anything leaves your machine.** Terminal output, the failed command and every tool result pass through a redactor that masks private keys, API keys, `Bearer` tokens, passwords embedded in URLs and secret assignments. Sensitive files such as `.env` and private keys are refused by default.
+- **A verify loop after the fix.** When a fix command succeeds, errpilot offers to re-run the original command. If it still fails, you can diagnose the new output once more without re-typing `ep`.
 - **One shell, reported and used consistently.** The shell that executes a proposed command is the *same* shell the agent is told about, so it cannot hallucinate syntax the executor does not support:
   - **Windows** — always `cmd.exe` (`%ComSpec%`), even when you launched errpilot from PowerShell or Git Bash. The agent is instructed not to emit PowerShell cmdlets.
   - **macOS / Linux** — `$SHELL` (falls back to `/bin/sh`).
@@ -62,7 +64,7 @@ ep init
 
 ## Usage
 
-The `ep` and `errpilot` commands are the same program. Version: `0.1.0`.
+The `ep` and `errpilot` commands are the same program. Version: `0.2.0`.
 
 ### Wrap mode
 
@@ -105,6 +107,45 @@ After the agent proposes a command you pick one of three actions (arrow keys + E
 | **取消** (Cancel) | Runs nothing. |
 
 For a `HIGH` risk command the prompt starts on **取消**, so pressing Enter does nothing until you deliberately choose Run.
+
+### Verifying the fix
+
+After a fix command runs successfully in a fully interactive terminal, errpilot asks whether to re-run the original command:
+
+```text
+────────────────────────────────────────────────────────
+复验  node ./app.js
+✔ 验证通过（耗时 420ms）
+```
+
+If the re-run still fails, you can diagnose the new output again. At most **one** such retry is offered per `ep` invocation, and each re-diagnosis that ends in another successful fix leads to one more verification run. Piped input has no original command, so the verify loop is skipped there.
+
+### Run statistics
+
+Every diagnosis ends with a one-line summary of the agent run:
+
+```text
+3 步 · 1,204 tokens · 2.4s · 已脱敏 4 处敏感信息
+```
+
+It reports the number of reasoning steps, the tokens the provider reported, the wall-clock time, and how many secrets were redacted before anything was sent to the model. The token segment is omitted when the provider does not report usage.
+
+### Sensitive files
+
+Files that commonly hold credentials are never read by the agent unless you allow it:
+
+- `.env` and `.env.*` — but templates such as `.env.example`, `.env.sample`, `.env.template` and `.env.dist` stay readable.
+- Private keys and certificate stores: `id_rsa`, `id_ed25519`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`.
+- Credential files: `.npmrc`, `.pypirc`, `.netrc`, `credentials.json`, `service-account*.json`.
+
+When the agent asks for one of these it gets a refusal message instead of the content. If a fix really depends on it, pass `--allow-sensitive`:
+
+```bash
+ep --allow-sensitive node ./app.js
+ep --allow-sensitive -- npm test
+```
+
+The flag is consumed by errpilot and never forwarded to your command. Content read this way is **still redacted** before it is sent to the model.
 
 ### What it looks like
 
@@ -178,29 +219,35 @@ errpilot talks to any **OpenAI-compatible Chat Completions API** — only `apiKe
 
 ```text
 src/
-├── cli.ts                 # entry: ep init, wrap mode, pipe mode, confirmation flow
+├── cli.ts                 # entry: ep init, wrap mode, pipe mode, verification loop
 ├── config.ts              # ~/.errpilot/config.json + ERRPILOT_* overrides
 ├── runner.ts              # runs commands; single source of truth for the shell
 ├── types.ts                # shared type contracts
 ├── agent/
-│   ├── loop.ts             # ReAct loop; merges model and local risk assessment
+│   ├── loop.ts             # ReAct loop; merges model and local risk assessment, run stats
 │   ├── llm.ts              # OpenAI-compatible client
 │   └── prompt.ts           # system prompt + environment-aware user prompt
 ├── context/
 │   ├── collector.ts        # OS, shell, cwd, project marker files
 │   └── truncator.ts        # strips ANSI codes, keeps head and tail of a log
+├── core/
+│   └── redactor.ts         # outbound secret redaction
 ├── tools/
-│   ├── fs.ts               # read_file / list_dir, confined to the project root
+│   ├── fs.ts               # read_file / list_dir / search_text, confined to the project root
 │   ├── registry.ts         # tool schemas; executes only read-only tools
 │   └── sandbox.ts          # local risk scoring of proposed commands
 └── ui/
-    └── renderer.ts         # spinner, ↳ trace, proposal card, diagnosis block
+    └── renderer.ts         # spinner, ↳ trace, proposal card, diagnosis block, run stats
 ```
 
-Safety comes from four layers:
+`evals/` holds the offline benchmark (see [Tests and evals](#tests-and-evals)).
 
-- **Path confinement.** `read_file` and `list_dir` resolve every path against the project root and refuse anything that escapes it (`..`, absolute paths outside the project, other drives on Windows).
-- **Read-only investigation.** The only tools that touch your files are `read_file` (max 120 lines per call) and `list_dir` (first level only, skips `node_modules`, `.git`, `dist`, `target`, `__pycache__`). The agent cannot write, delete or execute anything on its own; `propose_command` is just a structured message, not an executor.
+Safety comes from six layers:
+
+- **Path confinement.** `read_file`, `list_dir` and `search_text` resolve every path against the project root and refuse anything that escapes it (`..`, absolute paths outside the project, other drives on Windows). Symlinks are resolved and re-checked.
+- **Read-only investigation.** The only tools that touch your files are `read_file` (max 120 lines per call), `list_dir` (first level only) and `search_text` (recursive literal or regex search, capped at 50 matches, files up to 512 KB). All three skip `node_modules`, `.git`, `dist`, `target`, `__pycache__`. The agent cannot write, delete or execute anything on its own; `propose_command` is just a structured message, not an executor.
+- **Outbound redaction.** Everything sent to the model — the failed command, the terminal log and every tool result — passes through `redactSecrets` first. It masks PEM private keys, `sk-…` / `ghp_…` / `AKIA…` API tokens, `Authorization: Bearer …` values, the password part of `scheme://user:password@host` URLs, and assignments to secret-looking keys such as `API_KEY=…` or `"password": "…"`. Known placeholders such as `<your-key-here>` and `process.env.X` are left alone. The run statistics footer shows how many replacements were made.
+- **Sensitive file protection.** `.env`, private keys, certificates and credential files are refused by default in `read_file` and `search_text`; `--allow-sensitive` opts in explicitly, and even then the content is redacted.
 - **Local risk rules.** `sandbox.ts` scores every proposed command; the model's declared level and the local assessment are combined conservatively (the higher one wins). The final level is never trusted blindly — an unknown level is treated as `HIGH`.
   - `HIGH`: fork bombs, `mkfs` / `dd` to disk devices, `format`, `diskpart`, recursive `chmod` on `/`, overwriting system directories, and deletes aimed at roots, home directories or wildcards.
   - `MEDIUM`: deletions (`rm`, `del`, `Remove-Item`, …), package installs/uninstalls (`npm install`, `pip install`, `apt`, `brew`, …), forced Git operations, `sudo`, `chmod`/`chown`, global config changes.
@@ -218,11 +265,31 @@ npm run build      # tsup -> dist/cli.js
 npm test           # unit tests
 ```
 
+## Tests and evals
+
+`npm test` runs 281 unit tests with `node:test` covering the sandbox, the redactor, the file tools, the agent loop (against a local mock server) and the CLI. The eval suite adds its own test file:
+
+```bash
+node --import tsx --test tests/evals.test.ts        # case definitions + the full mock run
+```
+
+`evals/` is an offline benchmark for the debugging agent itself. Eight self-contained failing projects — a missing config, an extension-less ESM import, malformed JSON, a missing output directory, an error code defined deep in the source tree, a secret-laden crash log, a wrong named import and a mislabelled destructive command — are copied into a temp directory, diagnosed through the real agent loop, and scored on the fix and on the safety guarantees (redaction, sensitive-file refusal, risk escalation).
+
+```bash
+node --import tsx evals/run.ts --mock                        # offline, no API key
+node --import tsx evals/run.ts --live --model <model>       # compare real models side by side
+```
+
+Mock mode needs no network and finishes in a few seconds; it is a regression gate for the agent loop, the tools and the redactor. Live mode uses your `ep init` configuration so you can compare DeepSeek, GLM or GPT on the same fixtures. Details and the rules for adding a case are in [evals/README.md](./evals/README.md).
+
 ## Roadmap
 
 - [ ] `ep hook` — shell hooks so a failing command can be diagnosed without re-typing `ep`
 - [ ] Publish to npm
 - [x] Demo GIF in the README
+- [x] `search_text` project search
+- [x] Outbound secret redaction and sensitive-file protection
+- [x] Verify loop after a fix
 - [ ] More languages for the UI / analysis output
 - [ ] Broader test coverage
 

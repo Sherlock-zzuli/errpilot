@@ -49,6 +49,31 @@ function formatRisk(level: ProposedCommand['riskLevel']): string {
   return RISK_STYLE[level](level.toUpperCase());
 }
 
+/**
+ * Print the failure that `ep fix` is about to reproduce: the recalled command,
+ * its original exit code and the locally assessed risk level.
+ */
+export function renderFixTarget(
+  record: { command: string; exitCode: number },
+  risk: { riskLevel: ProposedCommand['riskLevel']; warning?: string },
+): void {
+  const rule = chalk.gray('─'.repeat(56));
+  const out: string[] = [
+    '',
+    rule,
+    `${chalk.bold('回溯命令')}  ${chalk.cyan.bold(record.command)}`,
+    `${chalk.bold('原退出码')}  ${record.exitCode}`,
+    `${chalk.bold('风险等级')}  ${formatRisk(risk.riskLevel)}`,
+  ];
+
+  if (risk.warning) {
+    out.push('', `${chalk.red.bold('⚠ 安全警告')}  ${chalk.red(risk.warning)}`);
+  }
+
+  out.push(rule);
+  console.log(out.join('\n'));
+}
+
 function toLineNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
   if (typeof value === 'string' && /^\s*-?\d+\s*$/.test(value)) return Number.parseInt(value, 10);

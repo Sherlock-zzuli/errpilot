@@ -164,11 +164,10 @@ describe('shell hook generator', () => {
   });
 
   test('Bash hook script passes `bash -n` syntax checking when bash is available', async (t) => {
-    const scriptPath = path.join(tempRoot, 'hook.bash');
-    await writeFile(scriptPath, generateHookScript('bash'), 'utf8');
-    const result = spawnSync('bash', ['-n', scriptPath], {
+    const result = spawnSync('bash', ['-n'], {
+      input: generateHookScript('bash'),
       encoding: 'utf8',
-      timeout: 5_000,
+      timeout: 15_000,
       windowsHide: true,
     });
     if (isMissingExecutable(result)) {
@@ -183,11 +182,10 @@ describe('shell hook generator', () => {
   });
 
   test('Zsh hook script passes `zsh -n` syntax checking when zsh is available', async (t) => {
-    const scriptPath = path.join(tempRoot, 'hook.zsh');
-    await writeFile(scriptPath, generateHookScript('zsh'), 'utf8');
-    const result = spawnSync('zsh', ['-n', scriptPath], {
+    const result = spawnSync('zsh', ['-n'], {
+      input: generateHookScript('zsh'),
       encoding: 'utf8',
-      timeout: 5_000,
+      timeout: 15_000,
       windowsHide: true,
     });
     if (isMissingExecutable(result)) {

@@ -104,7 +104,7 @@ describe('eval workspace', () => {
   test('execIn runs through the project shell, captures output and enforces its timeout', async () => {
     const dir = await createWorkspace();
     created.push(dir);
-    const echo = await execIn('node -e "console.log(42)"', dir, 10_000);
+    const echo = await execIn("node -e \"process.stdout.write('42')\"", dir, 10_000);
     assert.equal(echo.exitCode, 0);
     assert.equal(echo.stdout.trim(), '42');
     const failing = await execIn('node -e "process.exit(3)"', dir, 10_000);

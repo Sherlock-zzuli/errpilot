@@ -5,26 +5,28 @@ runs the full check chain and publishes to npm when the repository has an `NPM_T
 
 ## Checklist
 
-1. **Align the version.** `package.json` `"version"`, the `VERSION` constant in `src/cli.ts`, the
+1. **Align the version.** `package.json` `"version"`, the root `"version"` and
+   `packages[""].version` in `package-lock.json`, the `VERSION` constant in `src/cli.ts`, the
    version strings in `README.md` / `README.zh-CN.md` and the `CHANGELOG.md` heading must all
    agree. Move the `CHANGELOG.md` entry from *Unreleased* to the version and date.
 
-2. **Add the eval scripts (recommended).** The workflow runs the benchmark with the long form, so
-   this is optional, but the scripts make it discoverable:
+2. **Verify the eval scripts and test wiring.** `package.json` already defines the eval scripts
+   and `npm test` includes `tests/evals.test.ts`; confirm they are still present:
 
    ```jsonc
    // package.json
    "scripts": {
      "eval:mock": "node --import tsx evals/run.ts --mock",
-     "eval:live": "node --import tsx evals/run.ts --live"
+     "eval:live": "node --import tsx evals/run.ts --live",
+     "test": "node --import tsx --test ... tests/evals.test.ts"
    }
    ```
 
-   Add `tests/evals.test.ts` to the `test` script so `npm test` covers the benchmark too.
+   `npm test` should report 326 tests across 39 test suites, and `npm run eval:mock` should pass
+   all 8 cases.
 
-3. **Check the package contents.** Only the `files` whitelist ships. `dist` is required; add
-   `README.md`, `README.zh-CN.md`, `LICENSE` and `CHANGELOG.md` only if they are not already
-   picked up automatically:
+3. **Check the package contents.** `package.json` already ships only the `files` whitelist
+   (`["dist"]`); verify it has not changed and inspect the dry-run tarball:
 
    ```jsonc
    // package.json
@@ -35,13 +37,16 @@ runs the full check chain and publishes to npm when the repository has an `NPM_T
    npm ci
    npm run typecheck
    npm run build
+   node dist/cli.js --version
    npm test
-   node --import tsx evals/run.ts --mock
+   npm run eval:mock
    npm pack --dry-run
    ```
 
-   Confirm the dry run lists `dist/cli.js` and `dist/cli.js.map` and nothing else. `evals/`,
-   `tests/`, `docs/`, `scripts/` and `assets/` must not be in the tarball.
+   Confirm the dry run is named `errpilot-<version>.tgz` and lists `dist/cli.js` and
+   `dist/cli.js.map` plus npm's always-included metadata (`package.json`, `README.md`,
+   `README.zh-CN.md`, `LICENSE`) and nothing else. `evals/`, `tests/`, `docs/`, `scripts/` and
+   `assets/` must not be in the tarball.
 
 4. **Tag and push.**
 

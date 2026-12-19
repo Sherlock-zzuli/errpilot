@@ -1,6 +1,6 @@
 {
   "name": "errpilot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "An AI-powered CLI debugging agent that captures terminal errors, inspects project context, and proposes safe fixes.",
   "type": "module",
   "bin": {
@@ -18,7 +18,9 @@
     "build": "tsup src/cli.ts --format esm --clean --sourcemap",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build",
-    "test": "node --import tsx --test tests/sandbox.test.ts tests/redactor.test.ts tests/fs.test.ts tests/registry.test.ts tests/truncator.test.ts tests/runner-collector.test.ts tests/config.test.ts tests/loop.test.ts tests/renderer.test.ts tests/cli.test.ts tests/history.test.ts tests/hooks.test.ts",
+    "test": "node --import tsx --test tests/sandbox.test.ts tests/redactor.test.ts tests/fs.test.ts tests/registry.test.ts tests/truncator.test.ts tests/runner-collector.test.ts tests/config.test.ts tests/loop.test.ts tests/renderer.test.ts tests/cli.test.ts tests/history.test.ts tests/hooks.test.ts tests/evals.test.ts",
+    "eval:mock": "node --import tsx evals/run.ts --mock",
+    "eval:live": "node --import tsx evals/run.ts --live",
     "demo:record": "node scripts/record-demo.mjs",
     "demo:manual": "node scripts/record-demo.mjs --manual"
   },
